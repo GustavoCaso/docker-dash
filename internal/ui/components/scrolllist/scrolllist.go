@@ -121,7 +121,8 @@ func (m *Model) SetSize(width, height int) {
 	m.list.SetSize(width, height)
 }
 
-// Update handles key messages for scroll and delegates the rest to the list.
+// Update handles key messages for horizontal scroll, moves the selection on
+// mouse wheel events, and delegates the rest to the list.
 func (m *Model) Update(msg tea.Msg) tea.Cmd {
 	if keyMsg, ok := msg.(tea.KeyPressMsg); ok {
 		switch {
@@ -142,7 +143,18 @@ func (m *Model) Update(msg tea.Msg) tea.Cmd {
 
 	prevIdx := m.list.Index()
 	var cmd tea.Cmd
-	m.list, cmd = m.list.Update(msg)
+	if wheel, ok := msg.(tea.MouseWheelMsg); ok {
+		switch wheel.Button {
+		case tea.MouseWheelUp:
+			m.list.CursorUp()
+		case tea.MouseWheelDown:
+			m.list.CursorDown()
+		default:
+			return nil
+		}
+	} else {
+		m.list, cmd = m.list.Update(msg)
+	}
 	newIndex := m.list.Index()
 
 	// Skip over empty lines: nudge selection in the direction of travel.

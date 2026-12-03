@@ -14,6 +14,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
 
+	"github.com/GustavoCaso/docker-dash/internal/ui/helper"
 	"github.com/GustavoCaso/docker-dash/internal/ui/keys"
 	"github.com/GustavoCaso/docker-dash/internal/ui/message"
 	"github.com/GustavoCaso/docker-dash/internal/ui/sections"
@@ -158,6 +159,10 @@ func (b *Section) Update(msg tea.Msg) tea.Cmd {
 
 	if handled, captureCmd := b.handleCapturedInput(msg); handled {
 		return captureCmd
+	}
+
+	if mouseMsg, ok := msg.(tea.MouseMsg); ok {
+		return b.handleMouse(mouseMsg)
 	}
 
 	//nolint:nestif // The complexity is acceptable because Update function
@@ -391,6 +396,47 @@ func (b *Section) handleCapturedInput(msg tea.Msg) (bool, tea.Cmd) {
 		return true, b.ActivePanel().Update(msg)
 	}
 	return false, nil
+}
+
+// handleMouse routes a mouse event, whose coordinates are relative to the
+// section origin, to whatever sits under the pointer: wheel events over the
+// list move its selection, and events over the detail panel are forwarded to
+// the active panel translated to the panel's own origin.
+func (b *Section) handleMouse(msg tea.MouseMsg) tea.Cmd {
+	if len(b.panels) == 0 || msg.Mouse().X < b.listOuterWidth {
+		wheel, isWheel := msg.(tea.MouseWheelMsg)
+		if !isWheel {
+			return nil
+		}
+		return b.scrollList(wheel)
+	}
+
+	panelMsg, ok := helper.OffsetMouseMsg(msg, b.listOuterWidth, lipgloss.Height(b.detailsMenu()))
+	if !ok {
+		return nil
+	}
+	return b.ActivePanel().Update(panelMsg)
+}
+
+// scrollList moves the list selection one item per wheel step. Like keyboard
+// navigation, a selection change resets the detail panel to the first panel
+// for the new item.
+func (b *Section) scrollList(msg tea.MouseWheelMsg) tea.Cmd {
+	prevIdx := b.List.Index()
+	switch msg.Button {
+	case tea.MouseWheelUp:
+		b.List.CursorUp()
+	case tea.MouseWheelDown:
+		b.List.CursorDown()
+	default:
+		return nil
+	}
+
+	if len(b.panels) == 0 || b.List.Index() == prevIdx {
+		return nil
+	}
+	currentPanel := b.ActivePanel()
+	return tea.Sequence(currentPanel.Close(), b.clearActivePanel())
 }
 
 func (b *Section) toggleFocus() {

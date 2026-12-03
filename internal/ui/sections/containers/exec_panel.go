@@ -122,36 +122,100 @@ func (e *execPanel) Update(msg tea.Msg) tea.Cmd {
 		return nil
 	case tea.WindowSizeMsg:
 		return e.execResize(e.width, e.height)
+	case tea.MouseWheelMsg:
+		// The section already translated the coordinates to the panel origin.
+		// bubbleterm scrolls its scrollback history, or forwards the wheel to
+		// programs that enable mouse reporting or use the alternate screen
+		// (less, vim, htop, ...).
+		if e.term == nil {
+			return nil
+		}
+		return e.updateSync(msg)
 	case tea.MouseMsg:
-		// bubbleterm forwards raw screen coordinates; the panel sits at an
-		// offset inside the split layout, so mouse events would be misplaced.
-		return nil
+		// Clicks and motion only reach programs that enabled mouse reporting;
+		// otherwise selecting text in the panel would send escape sequences
+		// to the shell.
+		if e.term == nil || !e.term.GetEmulator().MouseReportingEnabled() {
+			return nil
+		}
+		return e.sendMouse(msg)
 	}
 
 	if e.term == nil {
 		return nil
 	}
 
-	switch msg := msg.(type) {
-	case tea.KeyPressMsg:
-		return e.sendKey(msg)
-	case tea.PasteMsg:
-		// bubbleterm ignores paste events.
-		if err := e.term.GetEmulator().SendKey(msg.Content); err != nil {
-			return e.fail(err)
-		}
-		return nil
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.PasteMsg:
+		// bubbleterm wraps pastes in bracketed paste sequences when the shell
+		// enabled bracketed paste mode.
+		return e.updateSync(msg)
 	}
 
 	_, cmd := e.term.Update(msg)
 	return cmd
 }
 
-// sendKey writes a key press to the shell synchronously. bubbleterm returns the
-// write as a tea.Cmd, and Bubble Tea runs each Cmd in its own goroutine, so
-// keystrokes would otherwise reach the shell out of order.
-func (e *execPanel) sendKey(msg tea.KeyPressMsg) tea.Cmd {
+// sendMouse writes a click, release or motion event to the shell. It bypasses
+// bubbleterm's Update, which passes Bubble Tea's button value straight to
+// emulator.SendMouse: Bubble Tea numbers buttons from MouseNone = 0, while
+// SendMouse expects 0 = left, 1 = middle, 2 = right, so every button would be
+// shifted by one (left clicks reported as middle).
+func (e *execPanel) sendMouse(msg tea.MouseMsg) tea.Cmd {
+	mouse := msg.Mouse()
+	var err error
+	switch msg.(type) {
+	case tea.MouseClickMsg:
+		err = e.term.GetEmulator().SendMouse(emulatorButton(mouse.Button), mouse.X, mouse.Y, true)
+	case tea.MouseReleaseMsg:
+		err = e.term.GetEmulator().SendMouse(emulatorButton(mouse.Button), mouse.X, mouse.Y, false)
+	case tea.MouseMotionMsg:
+		// SendMouse can only report motion with no button held, so drags reach
+		// the program as plain motion.
+		err = e.term.GetEmulator().SendMouse(emulatorMotion, mouse.X, mouse.Y, false)
+	}
+	if err != nil {
+		return e.fail(err)
+	}
+	return nil
+}
+
+// Button values expected by emulator.SendMouse.
+const (
+	emulatorLeft   = 0
+	emulatorMiddle = 1
+	emulatorRight  = 2
+	emulatorMotion = -1
+)
+
+// emulatorButton converts a Bubble Tea mouse button to the value
+// emulator.SendMouse expects. Other buttons share their numbering with the vt
+// package, which SendMouse falls back to, and are passed through.
+func emulatorButton(button tea.MouseButton) int {
+	switch button {
+	case tea.MouseLeft:
+		return emulatorLeft
+	case tea.MouseMiddle:
+		return emulatorMiddle
+	case tea.MouseRight:
+		return emulatorRight
+	default:
+		return int(button)
+	}
+}
+
+// updateSync forwards an input message to bubbleterm and writes the result to
+// the shell synchronously.
+func (e *execPanel) updateSync(msg tea.Msg) tea.Cmd {
 	_, cmd := e.term.Update(msg)
+	return e.runSync(cmd)
+}
+
+// runSync runs a bubbleterm write command synchronously. bubbleterm returns
+// writes as a tea.Cmd, and Bubble Tea runs each Cmd in its own goroutine, so
+// keystrokes, pastes and mouse events would otherwise reach the shell out of
+// order.
+func (e *execPanel) runSync(cmd tea.Cmd) tea.Cmd {
 	if cmd == nil {
 		return nil
 	}
@@ -169,10 +233,11 @@ func (e *execPanel) View() string {
 }
 
 // renderCursor draws the emulator cursor as a reverse-video cell; bubbleterm
-// renders screen contents only.
+// renders screen contents only. The cursor is hidden while the view is
+// scrolled back into the history, where its live position is meaningless.
 func (e *execPanel) renderCursor(content string) string {
 	pos, visible := e.term.GetEmulator().Cursor()
-	if !visible {
+	if !visible || e.term.ScrollOffset() > 0 {
 		return content
 	}
 	rows := strings.Split(content, "\n")

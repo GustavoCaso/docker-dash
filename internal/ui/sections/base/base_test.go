@@ -6,6 +6,7 @@ import (
 
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
 
 	"github.com/GustavoCaso/docker-dash/internal/ui/message"
@@ -27,6 +28,7 @@ type fakePanel struct {
 	view          string
 	ids           []string
 	updatedKeys   []string
+	mouseMsgs     []tea.MouseMsg
 	closed        bool
 	width, height int
 }
@@ -45,8 +47,11 @@ func (f *fakePanel) Init(item sections.ListItem) tea.Cmd {
 }
 
 func (f *fakePanel) Update(msg tea.Msg) tea.Cmd {
-	if keyMsg, ok := msg.(tea.KeyPressMsg); ok {
-		f.updatedKeys = append(f.updatedKeys, keyMsg.String())
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		f.updatedKeys = append(f.updatedKeys, msg.String())
+	case tea.MouseMsg:
+		f.mouseMsgs = append(f.mouseMsgs, msg)
 	}
 	return nil
 }
@@ -675,5 +680,91 @@ func TestHandledResultWithoutRefreshAllSectionsDoesNotBroadcast(t *testing.T) {
 
 	if _, found := findBubbleUpMsg(t, msgs); found {
 		t.Error("BubbleUpMsg should not be emitted when RefreshAllSections is false")
+	}
+}
+
+func newMouseTestSection(fp *fakePanel) *Section {
+	items := []list.Item{
+		fakeItem{name: "item1"},
+		fakeItem{name: "item2"},
+	}
+	section := newSectionWithItems(items, []sections.Panel{fp})
+	section.SetSize(100, 30)
+	return section
+}
+
+func TestMouseWheelOverListMovesSelection(t *testing.T) {
+	fp := &fakePanel{}
+	section := newMouseTestSection(fp)
+
+	section.Update(tea.MouseWheelMsg{X: 1, Y: 1, Button: tea.MouseWheelDown})
+
+	if section.List.Index() != 1 {
+		t.Fatalf("wheel down over list should select index 1, got %d", section.List.Index())
+	}
+	if !fp.closed {
+		t.Error("selection change should close the panel")
+	}
+	if !slices.Contains(fp.ids, "item2") {
+		t.Errorf("panel should be initialised for the new item, got %q", fp.ids)
+	}
+	if len(fp.mouseMsgs) != 0 {
+		t.Errorf("wheel over list should not reach the panel, got %v", fp.mouseMsgs)
+	}
+
+	section.Update(tea.MouseWheelMsg{X: 1, Y: 1, Button: tea.MouseWheelUp})
+	if section.List.Index() != 0 {
+		t.Errorf("wheel up over list should select index 0, got %d", section.List.Index())
+	}
+}
+
+func TestMouseWheelOverListAtTopKeepsPanel(t *testing.T) {
+	fp := &fakePanel{}
+	section := newMouseTestSection(fp)
+
+	section.Update(tea.MouseWheelMsg{X: 1, Y: 1, Button: tea.MouseWheelUp})
+
+	if section.List.Index() != 0 {
+		t.Errorf("selection should stay at 0, got %d", section.List.Index())
+	}
+	if fp.closed || len(fp.ids) != 0 {
+		t.Error("panel should not be reloaded when the selection does not change")
+	}
+}
+
+func TestMouseWheelOverPanelForwardsTranslatedEvent(t *testing.T) {
+	fp := &fakePanel{}
+	section := newMouseTestSection(fp)
+	menuHeight := lipgloss.Height(section.detailsMenu())
+
+	section.Update(tea.MouseWheelMsg{
+		X:      section.listOuterWidth + 3,
+		Y:      menuHeight + 2,
+		Button: tea.MouseWheelDown,
+	})
+
+	if section.List.Index() != 0 {
+		t.Errorf("wheel over panel should not move the list, got index %d", section.List.Index())
+	}
+	if len(fp.mouseMsgs) != 1 {
+		t.Fatalf("panel should receive one mouse event, got %d", len(fp.mouseMsgs))
+	}
+	wheel, ok := fp.mouseMsgs[0].(tea.MouseWheelMsg)
+	if !ok {
+		t.Fatalf("panel should receive a MouseWheelMsg, got %T", fp.mouseMsgs[0])
+	}
+	if wheel.X != 3 || wheel.Y != 2 || wheel.Button != tea.MouseWheelDown {
+		t.Errorf("unexpected translated event: %+v", wheel)
+	}
+}
+
+func TestMouseOverPanelMenuIsDropped(t *testing.T) {
+	fp := &fakePanel{}
+	section := newMouseTestSection(fp)
+
+	section.Update(tea.MouseWheelMsg{X: section.listOuterWidth + 3, Y: 0, Button: tea.MouseWheelDown})
+
+	if len(fp.mouseMsgs) != 0 {
+		t.Errorf("wheel over the panel tab menu should be dropped, got %v", fp.mouseMsgs)
 	}
 }
