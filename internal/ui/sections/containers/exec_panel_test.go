@@ -205,3 +205,97 @@ func TestBubbletermRendersCursor(t *testing.T) {
 		t.Fatalf("cursor rendering changed row width: got %d, want 80", got)
 	}
 }
+
+func TestBubbletermPaste(t *testing.T) {
+	p := newSizedPanel()
+	d := newDriver(t, p)
+	startShell(t, d)
+	d.until("prompt", func() bool { return strings.Contains(plain(p), "PROMPT$") })
+
+	d.send(tea.PasteMsg{Content: "echo pasted-$((40+2))"})
+	d.typeText("\r")
+	d.until("pasted command output", func() bool { return strings.Contains(plain(p), "pasted-42") })
+}
+
+func TestBubbletermWheelScrollsHistory(t *testing.T) {
+	p := newSizedPanel()
+	d := newDriver(t, p)
+	startShell(t, d)
+	d.until("prompt", func() bool { return strings.Contains(plain(p), "PROMPT$") })
+
+	d.typeText("seq -f line-%g 1 60\r")
+	d.until("seq output", func() bool { return strings.Contains(plain(p), "line-60") })
+	d.until("prompt after seq", func() bool {
+		lines := strings.Split(strings.TrimRight(plain(p), " \n"), "\n")
+		return strings.HasPrefix(strings.TrimSpace(lines[len(lines)-1]), "PROMPT$")
+	})
+
+	for range 10 {
+		d.send(tea.MouseWheelMsg{Button: tea.MouseWheelUp, X: 5, Y: 5})
+	}
+	if p.term.ScrollOffset() == 0 {
+		t.Fatalf("wheel up did not scroll back; view:\n%s", plain(p))
+	}
+	if strings.Contains(plain(p), "line-60") {
+		t.Fatalf("expected scrolled-back view to hide latest output; view:\n%s", plain(p))
+	}
+	if strings.Contains(p.View(), "\x1b[7m") {
+		t.Fatalf("cursor should be hidden while scrolled back; view: %q", p.View())
+	}
+
+	// Typing returns the view to the live screen.
+	d.typeText("x")
+	if p.term.ScrollOffset() != 0 {
+		t.Fatalf("typing did not reset scroll offset: %d", p.term.ScrollOffset())
+	}
+}
+
+func TestBubbletermMouseClickIgnoredWithoutMouseReporting(t *testing.T) {
+	p := newSizedPanel()
+	d := newDriver(t, p)
+	startShell(t, d)
+	d.until("prompt", func() bool { return strings.Contains(plain(p), "PROMPT$") })
+
+	d.typeText("stty -echo; cat -v\r")
+	time.Sleep(200 * time.Millisecond)
+	d.send(tea.MouseClickMsg{Button: tea.MouseLeft, X: 4, Y: 2})
+	d.send(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 4, Y: 2})
+	d.typeText("no-mouse\r")
+	d.until("cat output", func() bool { return strings.Contains(plain(p), "no-mouse") })
+	if strings.Contains(plain(p), "[<") {
+		t.Fatalf("click reached shell without mouse reporting; view:\n%s", plain(p))
+	}
+}
+
+func TestBubbletermMouseClickForwardedWithMouseReporting(t *testing.T) {
+	p := newSizedPanel()
+	d := newDriver(t, p)
+	startShell(t, d)
+	d.until("prompt", func() bool { return strings.Contains(plain(p), "PROMPT$") })
+
+	// Once the program enables SGR mouse reporting, clicks are forwarded with
+	// panel-relative, 1-based coordinates and the left button encoded as 0.
+	// The marker produces a frame update, so the driver re-checks the condition.
+	d.typeText(`stty -echo; printf '\033[?1000h\033[?1006h'; echo mouse-on; cat -v` + "\r")
+	d.until("mouse reporting enabled", func() bool {
+		return strings.Contains(plain(p), "mouse-on") && p.term.GetEmulator().MouseReportingEnabled()
+	})
+	time.Sleep(200 * time.Millisecond)
+	d.send(tea.MouseClickMsg{Button: tea.MouseLeft, X: 4, Y: 2})
+	d.typeText("\r")
+	d.until("forwarded left click", func() bool { return strings.Contains(plain(p), "^[[<0;5;3M") })
+}
+
+func TestEmulatorButton(t *testing.T) {
+	tests := map[tea.MouseButton]int{
+		tea.MouseLeft:     0,
+		tea.MouseMiddle:   1,
+		tea.MouseRight:    2,
+		tea.MouseBackward: int(tea.MouseBackward),
+	}
+	for button, want := range tests {
+		if got := emulatorButton(button); got != want {
+			t.Errorf("emulatorButton(%v) = %d, want %d", button, got, want)
+		}
+	}
+}

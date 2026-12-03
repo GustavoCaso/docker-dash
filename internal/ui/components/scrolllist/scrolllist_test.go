@@ -226,3 +226,23 @@ func TestDelegateAppliesHOffsetOnSelectedLine(t *testing.T) {
 		t.Errorf("hOffset not applied: first 5 chars still visible in %q", rendered)
 	}
 }
+
+func TestMouseWheelMovesSelection(t *testing.T) {
+	m := newModel(80, 20)
+	m.SetLines([]string{"first", "", "second", "third"})
+
+	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	if idx := m.list.Index(); idx != 2 {
+		t.Errorf("wheel down should skip the empty line and land on index 2, got %d", idx)
+	}
+
+	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	if idx := m.list.Index(); idx != 3 {
+		t.Errorf("wheel down should move to index 3, got %d", idx)
+	}
+
+	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	if idx := m.list.Index(); idx != 2 {
+		t.Errorf("wheel up should move back to index 2, got %d", idx)
+	}
+}

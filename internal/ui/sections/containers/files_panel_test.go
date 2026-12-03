@@ -320,6 +320,34 @@ func TestFileTreePanelCursorNavigation(t *testing.T) {
 	}
 }
 
+func TestFileTreePanelMouseWheelNavigation(t *testing.T) {
+	p := newTestFileTreePanel()
+	p.SetSize(80, 40)
+
+	loadFileTree(t, p, "abc123def456")
+
+	if len(p.visible) < 2 {
+		t.Skip("need at least 2 visible nodes for cursor navigation test")
+	}
+
+	p.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	if p.cursor != 0 {
+		t.Errorf("wheel up at the top should keep cursor at 0, got %d", p.cursor)
+	}
+
+	p.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	if p.cursor != 1 {
+		t.Errorf("wheel down should move cursor to 1, got %d", p.cursor)
+	}
+
+	for range len(p.visible) + 1 {
+		p.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	}
+	if p.cursor != len(p.visible)-1 {
+		t.Errorf("wheel down should clamp at the last node, got %d", p.cursor)
+	}
+}
+
 func TestCopyFromContainer(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Chdir(tmpDir)

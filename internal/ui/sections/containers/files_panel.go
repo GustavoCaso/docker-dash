@@ -188,6 +188,15 @@ func (f *filesPanel) Update(msg tea.Msg) tea.Cmd {
 	case fileTreeChunkMsg:
 		return f.handleChunk(msg)
 
+	case tea.MouseWheelMsg:
+		switch msg.Button {
+		case tea.MouseWheelUp:
+			f.cursor = max(f.cursor-1, 0)
+		case tea.MouseWheelDown:
+			f.cursor = max(min(f.cursor+1, len(f.visible)-1), 0)
+		}
+		return nil
+
 	case tea.KeyPressMsg:
 		log.Printf("[containers][files-panel] KeyMsg: key=%q", msg.String())
 		switch {
