@@ -424,46 +424,18 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseClickMsg:
 		switch {
 		case m.zoneManager.Get("images").InBounds(msg):
-			if m.activeSection().IsPanelFocused() {
-				model, cmd := m.forwardMessageToActive(msg)
-				cmds = append(cmds, cmd)
-				return model, tea.Batch(cmds...)
-			}
-			m.header.MoveMouse("images")
-			return m, tea.Batch(cmds...)
+			m.header.MoveMouse(header.ImageIndex)
 		case m.zoneManager.Get("containers").InBounds(msg):
-			if m.activeSection().IsPanelFocused() {
-				model, cmd := m.forwardMessageToActive(msg)
-				cmds = append(cmds, cmd)
-				return model, tea.Batch(cmds...)
-			}
-			m.header.MoveMouse("containers")
-			return m, tea.Batch(cmds...)
+			m.header.MoveMouse(header.ContainerIndex)
 		case m.zoneManager.Get("volumes").InBounds(msg):
-			if m.activeSection().IsPanelFocused() {
-				model, cmd := m.forwardMessageToActive(msg)
-				cmds = append(cmds, cmd)
-				return model, tea.Batch(cmds...)
-			}
-			m.header.MoveMouse("volumes")
-			return m, tea.Batch(cmds...)
+			m.header.MoveMouse(header.VolumeIndex)
 		case m.zoneManager.Get("networks").InBounds(msg):
-			if m.activeSection().IsPanelFocused() {
-				model, cmd := m.forwardMessageToActive(msg)
-				cmds = append(cmds, cmd)
-				return model, tea.Batch(cmds...)
-			}
-			m.header.MoveMouse("networks")
-			return m, tea.Batch(cmds...)
+			m.header.MoveMouse(header.NetworkIndex)
 		case m.zoneManager.Get("compose").InBounds(msg):
-			if m.activeSection().IsPanelFocused() {
-				model, cmd := m.forwardMessageToActive(msg)
-				cmds = append(cmds, cmd)
-				return model, tea.Batch(cmds...)
-			}
-			m.header.MoveMouse("compose")
-			return m, tea.Batch(cmds...)
+			m.header.MoveMouse(header.ComposeIndex)
 		}
+
+		return m, tea.Batch(cmds...)
 
 	case tea.KeyPressMsg:
 		log.Printf("[app] KeyMsg: key=%q", msg.String())

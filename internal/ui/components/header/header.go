@@ -19,6 +19,17 @@ const (
 	ViewCompose
 )
 
+// SectionIndex represents the indexes of every Section.
+type SectionIndex int
+
+const (
+	ImageIndex SectionIndex = iota
+	ContainerIndex
+	VolumeIndex
+	NetworkIndex
+	ComposeIndex
+)
+
 func (v View) String() string {
 	switch v {
 	case ViewContainers:
@@ -82,28 +93,8 @@ func (h *Header) ActiveView() View {
 }
 
 // MoveMouse navigates to the selected section with the mouse.
-func (h *Header) MoveMouse(id string) {
-	// Item indexes for direct access.
-	var (
-		images     = 0
-		containers = 1
-		volumes    = 2
-		networks   = 3
-		compose    = 4
-	)
-
-	switch id {
-	case "images":
-		h.activeIndex = images
-	case "containers":
-		h.activeIndex = containers
-	case "volumes":
-		h.activeIndex = volumes
-	case "networks":
-		h.activeIndex = networks
-	case "compose":
-		h.activeIndex = compose
-	}
+func (h *Header) MoveMouse(idx SectionIndex) {
+	h.activeIndex = int(idx)
 }
 
 // MoveLeft navigates to the previous section, wrapping around.

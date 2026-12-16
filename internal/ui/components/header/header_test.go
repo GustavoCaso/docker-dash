@@ -94,27 +94,27 @@ func TestHeaderMoveMouse(t *testing.T) {
 		t.Fatalf("expected ViewImages at start, got %v", h.ActiveView())
 	}
 
-	h.MoveMouse("compose")
+	h.MoveMouse(ComposeIndex)
 	if h.ActiveView() != ViewCompose {
 		t.Fatalf("expected ViewCompose, got %v", h.ActiveView())
 	}
 
-	h.MoveMouse("volumes")
+	h.MoveMouse(VolumeIndex)
 	if h.ActiveView() != ViewVolumes {
 		t.Fatalf("expected ViewVolumes, got %v", h.ActiveView())
 	}
 
-	h.MoveMouse("images")
+	h.MoveMouse(ImageIndex)
 	if h.ActiveView() != ViewImages {
 		t.Fatalf("expected ViewImages, got %v", h.ActiveView())
 	}
 
-	h.MoveMouse("networks")
+	h.MoveMouse(NetworkIndex)
 	if h.ActiveView() != ViewNetworks {
 		t.Fatalf("expected ViewNetworks, got %v", h.ActiveView())
 	}
 
-	h.MoveMouse("containers")
+	h.MoveMouse(ContainerIndex)
 	if h.ActiveView() != ViewContainers {
 		t.Fatalf("expected ViewContainers, got %v", h.ActiveView())
 	}
