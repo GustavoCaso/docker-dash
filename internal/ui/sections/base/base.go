@@ -435,7 +435,7 @@ func (b *Section) handleMouse(msg tea.MouseMsg) tea.Cmd {
 // for the new item.
 func (b *Section) scrollList(msg tea.MouseWheelMsg) tea.Cmd {
 	prevIdx := b.List.Index()
-	switch msg.Button {
+	switch msg.Button { //nolint:exhaustive // only vertical wheel buttons scroll; default ignores the rest
 	case tea.MouseWheelUp:
 		b.List.CursorUp()
 	case tea.MouseWheelDown:

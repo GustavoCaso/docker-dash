@@ -287,7 +287,7 @@ func TestBubbletermMouseClickForwardedWithMouseReporting(t *testing.T) {
 }
 
 func TestEmulatorButton(t *testing.T) {
-	tests := map[tea.MouseButton]int{
+	tests := map[tea.MouseButton]int{ //nolint:exhaustive // the remapped buttons plus one pass-through sample
 		tea.MouseLeft:     0,
 		tea.MouseMiddle:   1,
 		tea.MouseRight:    2,

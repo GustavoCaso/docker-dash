@@ -144,7 +144,7 @@ func (m *Model) Update(msg tea.Msg) tea.Cmd {
 	prevIdx := m.list.Index()
 	var cmd tea.Cmd
 	if wheel, ok := msg.(tea.MouseWheelMsg); ok {
-		switch wheel.Button {
+		switch wheel.Button { //nolint:exhaustive // only vertical wheel buttons scroll; default ignores the rest
 		case tea.MouseWheelUp:
 			m.list.CursorUp()
 		case tea.MouseWheelDown:

@@ -192,7 +192,7 @@ const (
 // emulator.SendMouse expects. Other buttons share their numbering with the vt
 // package, which SendMouse falls back to, and are passed through.
 func emulatorButton(button tea.MouseButton) int {
-	switch button {
+	switch button { //nolint:exhaustive // only these buttons are numbered differently; default passes the rest through
 	case tea.MouseLeft:
 		return emulatorLeft
 	case tea.MouseMiddle:

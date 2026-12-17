@@ -189,7 +189,7 @@ func (f *filesPanel) Update(msg tea.Msg) tea.Cmd {
 		return f.handleChunk(msg)
 
 	case tea.MouseWheelMsg:
-		switch msg.Button {
+		switch msg.Button { //nolint:exhaustive // only vertical wheel buttons move the cursor
 		case tea.MouseWheelUp:
 			f.cursor = max(f.cursor-1, 0)
 		case tea.MouseWheelDown:
