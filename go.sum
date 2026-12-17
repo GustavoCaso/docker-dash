@@ -15,8 +15,8 @@ github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk
 github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
 github.com/DefangLabs/secret-detector v0.0.0-20250403165618-22662109213e h1:rd4bOvKmDIx0WeTv9Qz+hghsgyjikFiPrseXHlKepO0=
 github.com/DefangLabs/secret-detector v0.0.0-20250403165618-22662109213e/go.mod h1:blbwPQh4DTlCZEfk1BLU4oMIhLda2U+A840Uag9DsZw=
-github.com/GustavoCaso/bubbleterm v0.0.0-20261201074352-48af56f6698c h1:oB+vlyT8kjSa+dgFhpWfoPCzBaREyA1O2/Gzdbqo2m0=
-github.com/GustavoCaso/bubbleterm v0.0.0-20261201074352-48af56f6698c/go.mod h1:5HrQewOJuBL5KtzXsuewyBbBz4N6QsXd7/+3fTkFq14=
+github.com/GustavoCaso/bubbleterm v0.0.0-20261217092554-a7d8d9cb1233 h1:bkjI3gZHhU2tN5qRizGSScgjE9qrZyL7GT8qM/MadYY=
+github.com/GustavoCaso/bubbleterm v0.0.0-20261217092554-a7d8d9cb1233/go.mod h1:5HrQewOJuBL5KtzXsuewyBbBz4N6QsXd7/+3fTkFq14=
 github.com/MakeNowJust/heredoc v1.0.0 h1:cXCdzVdstXyiTqTvfqk9SDHpKNjxuom+DOlyEeQ4pzQ=
 github.com/MakeNowJust/heredoc v1.0.0/go.mod h1:mG5amYoWBHf8vpLOuehzbGGw0EHxpZZ6lCpQ4fNJ8LE=
 github.com/Masterminds/semver/v3 v3.4.0 h1:Zog+i5UMtVoCU8oKka5P7i9q9HgrJeGzI9SA1Xbatp0=

@@ -233,4 +233,4 @@ require (
 	tags.cncf.io/container-device-interface v1.1.0 // indirect
 )
 
-replace github.com/taigrr/bubbleterm => github.com/GustavoCaso/bubbleterm v0.0.0-20261201074352-48af56f6698c
+replace github.com/taigrr/bubbleterm => github.com/GustavoCaso/bubbleterm v0.0.0-20261217092554-a7d8d9cb1233
