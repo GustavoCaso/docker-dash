@@ -929,3 +929,31 @@ func waitFor(t *testing.T, tm *teatest.TestModel, f func(b []byte) bool) {
 		teatest.WithDuration(time.Second*10),
 	)
 }
+
+func TestHeaderClickSwitchesSection(t *testing.T) {
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager).(*model)
+	if !ok {
+		t.Fatal("New should return *model")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 300, Height: 100})
+	m.View()
+
+	// Zone positions are recorded asynchronously after Scan.
+	deadline := time.Now().Add(time.Second)
+	composeZone := zoneManager.Get("compose")
+	for composeZone.IsZero() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		composeZone = zoneManager.Get("compose")
+	}
+	if composeZone.IsZero() {
+		t.Fatal("compose header zone was never recorded")
+	}
+
+	m.Update(tea.MouseClickMsg{X: composeZone.StartX, Y: composeZone.StartY, Button: tea.MouseLeft})
+
+	if m.header.ActiveView() != header.ViewCompose {
+		t.Errorf("clicking the compose tab should activate it, got %v", m.header.ActiveView())
+	}
+}

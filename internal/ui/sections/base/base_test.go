@@ -1,13 +1,16 @@
 package base
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/GustavoCaso/docker-dash/internal/ui/message"
 	"github.com/GustavoCaso/docker-dash/internal/ui/sections"
@@ -766,5 +769,236 @@ func TestMouseOverPanelMenuIsDropped(t *testing.T) {
 
 	if len(fp.mouseMsgs) != 0 {
 		t.Errorf("wheel over the panel tab menu should be dropped, got %v", fp.mouseMsgs)
+	}
+}
+
+// panelTabX returns a column, relative to the section origin, that falls on
+// the panel tab at idx.
+func panelTabX(t *testing.T, section *Section, idx int) int {
+	t.Helper()
+	for x := section.listOuterWidth; x < section.width; x++ {
+		if section.panelTabAt(x-section.listOuterWidth) == idx {
+			return x
+		}
+	}
+	t.Fatalf("no column found for panel tab %d", idx)
+	return 0
+}
+
+func newTabClickTestSection() (*Section, *fakePanel, *fakePanel) {
+	panelA := &fakePanel{name: "panelA"}
+	panelB := &fakePanel{name: "panelB"}
+	items := []list.Item{fakeItem{name: "item1"}}
+	section := newSectionWithItems(items, []sections.Panel{panelA, panelB})
+	section.SetSize(100, 30)
+	return section, panelA, panelB
+}
+
+func TestClickPanelTabSwitchesActivePanel(t *testing.T) {
+	section, panelA, panelB := newTabClickTestSection()
+	menuHeight := lipgloss.Height(section.detailsMenu())
+
+	section.Update(tea.MouseClickMsg{X: panelTabX(t, section, 1), Y: menuHeight / 2, Button: tea.MouseLeft})
+
+	if section.activePanelIdx != 1 {
+		t.Fatalf("expected activePanelIdx=1 after clicking the second tab, got %d", section.activePanelIdx)
+	}
+	if !panelA.closed {
+		t.Error("clicking a tab should close the previous active panel")
+	}
+	if !slices.Contains(panelB.ids, "item1") {
+		t.Errorf("clicked panel should be initialised with the selected item, got %q", panelB.ids)
+	}
+	if !section.IsPanelFocused() {
+		t.Error("clicking a tab should focus the panel")
+	}
+	if len(panelA.mouseMsgs)+len(panelB.mouseMsgs) != 0 {
+		t.Error("tab clicks should not be forwarded to panels")
+	}
+}
+
+func TestClickActivePanelTabOnlyFocuses(t *testing.T) {
+	section, panelA, _ := newTabClickTestSection()
+
+	section.Update(tea.MouseClickMsg{X: panelTabX(t, section, 0), Y: 1, Button: tea.MouseLeft})
+
+	if section.activePanelIdx != 0 {
+		t.Errorf("expected activePanelIdx to stay 0, got %d", section.activePanelIdx)
+	}
+	if panelA.closed || len(panelA.ids) != 0 {
+		t.Error("clicking the active tab should not reload its panel")
+	}
+	if !section.IsPanelFocused() {
+		t.Error("clicking the active tab should focus the panel")
+	}
+}
+
+func TestClickPanelMenuOutsideTabsIsIgnored(t *testing.T) {
+	section, _, _ := newTabClickTestSection()
+
+	section.Update(tea.MouseClickMsg{X: section.width - 1, Y: 1, Button: tea.MouseLeft})
+
+	if section.activePanelIdx != 0 || section.IsPanelFocused() {
+		t.Error("clicking past the last tab should change nothing")
+	}
+}
+
+func TestRightClickPanelTabIsIgnored(t *testing.T) {
+	section, _, _ := newTabClickTestSection()
+
+	section.Update(tea.MouseClickMsg{X: panelTabX(t, section, 1), Y: 1, Button: tea.MouseRight})
+
+	if section.activePanelIdx != 0 || section.IsPanelFocused() {
+		t.Error("right click on a tab should change nothing")
+	}
+}
+
+// listItemRow returns the first row of the section on which a click selects
+// the visible item at idx.
+func listItemRow(t *testing.T, section *Section, idx int) int {
+	t.Helper()
+	for y := range section.height {
+		if section.listItemAt(y) == idx {
+			return y
+		}
+	}
+	t.Fatalf("no row found for list item %d", idx)
+	return 0
+}
+
+func newListClickTestSection(fp *fakePanel, n int) *Section {
+	items := make([]list.Item, 0, n)
+	for i := range n {
+		items = append(items, fakeItem{name: fmt.Sprintf("item%d", i+1)})
+	}
+	section := newSectionWithItems(items, []sections.Panel{fp})
+	section.SetSize(100, 30)
+	return section
+}
+
+// TestListItemRowsMatchRenderedView guards the click hit-testing against
+// bubbles/list layout changes: every row that selects an item must show that
+// item in the rendered section.
+func TestListItemRowsMatchRenderedView(t *testing.T) {
+	section := newListClickTestSection(&fakePanel{}, 4)
+	lines := strings.Split(section.View(), "\n")
+
+	for idx, item := range section.List.VisibleItems() {
+		y := listItemRow(t, section, idx)
+		fi, ok := item.(fakeItem)
+		if !ok {
+			t.Fatalf("unexpected item type %T", item)
+		}
+		listPart := ansi.Cut(lines[y], 0, section.listOuterWidth)
+		if !strings.Contains(ansi.Strip(listPart), fi.name) {
+			t.Errorf("row %d should show %q, got %q", y, fi.name, ansi.Strip(listPart))
+		}
+	}
+}
+
+func TestClickListItemSelectsIt(t *testing.T) {
+	fp := &fakePanel{}
+	section := newListClickTestSection(fp, 3)
+
+	section.Update(tea.MouseClickMsg{X: 2, Y: listItemRow(t, section, 2), Button: tea.MouseLeft})
+
+	if section.List.Index() != 2 {
+		t.Fatalf("clicking the third item should select index 2, got %d", section.List.Index())
+	}
+	if !fp.closed {
+		t.Error("selection change should close the panel")
+	}
+	if !slices.Contains(fp.ids, "item3") {
+		t.Errorf("panel should be initialised for the clicked item, got %q", fp.ids)
+	}
+	if len(fp.mouseMsgs) != 0 {
+		t.Errorf("list clicks should not reach the panel, got %v", fp.mouseMsgs)
+	}
+}
+
+func TestClickListItemFocusesList(t *testing.T) {
+	section := newListClickTestSection(&fakePanel{}, 3)
+	section.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if !section.IsPanelFocused() {
+		t.Fatal("tab should focus the panel")
+	}
+
+	section.Update(tea.MouseClickMsg{X: 2, Y: listItemRow(t, section, 1), Button: tea.MouseLeft})
+
+	if section.IsPanelFocused() {
+		t.Error("clicking a list item should focus the list")
+	}
+}
+
+func TestClickSelectedListItemKeepsPanel(t *testing.T) {
+	fp := &fakePanel{}
+	section := newListClickTestSection(fp, 3)
+
+	section.Update(tea.MouseClickMsg{X: 2, Y: listItemRow(t, section, 0), Button: tea.MouseLeft})
+
+	if section.List.Index() != 0 {
+		t.Errorf("selection should stay at 0, got %d", section.List.Index())
+	}
+	if fp.closed || len(fp.ids) != 0 {
+		t.Error("clicking the selected item should not reload the panel")
+	}
+}
+
+func TestClickListOutsideItemsIsIgnored(t *testing.T) {
+	section := newListClickTestSection(&fakePanel{}, 3)
+	section.List.Select(1)
+	itemHeight := section.delegate.Height()
+	lastRow := listItemRow(t, section, 2)
+
+	for _, y := range []int{
+		0,                              // top border
+		listItemRow(t, section, 0) - 1, // status bar
+		lastRow - 1,                    // gap between items
+		lastRow + itemHeight + 1,       // below the last item
+	} {
+		if idx := section.listItemAt(y); idx != -1 {
+			t.Errorf("row %d should not hit an item, got %d", y, idx)
+		}
+		section.Update(tea.MouseClickMsg{X: 2, Y: y, Button: tea.MouseLeft})
+		if section.List.Index() != 1 {
+			t.Fatalf("click on row %d should not change the selection, got %d", y, section.List.Index())
+		}
+	}
+}
+
+func TestRightClickListItemIsIgnored(t *testing.T) {
+	section := newListClickTestSection(&fakePanel{}, 3)
+
+	section.Update(tea.MouseClickMsg{X: 2, Y: listItemRow(t, section, 2), Button: tea.MouseRight})
+
+	if section.List.Index() != 0 {
+		t.Errorf("right click should not change the selection, got %d", section.List.Index())
+	}
+}
+
+func TestClickListItemOnLaterPage(t *testing.T) {
+	section := newListClickTestSection(&fakePanel{}, 30)
+	perPage := section.List.Paginator.PerPage
+	if section.List.Paginator.TotalPages < 2 {
+		t.Fatalf("test needs several pages, got %d", section.List.Paginator.TotalPages)
+	}
+	section.List.Select(perPage) // first item of the second page
+
+	section.Update(tea.MouseClickMsg{X: 2, Y: listItemRow(t, section, perPage+1), Button: tea.MouseLeft})
+
+	if section.List.Index() != perPage+1 {
+		t.Errorf("expected index %d, got %d", perPage+1, section.List.Index())
+	}
+}
+
+func TestClickListItemWithoutPanels(t *testing.T) {
+	items := []list.Item{fakeItem{name: "item1"}, fakeItem{name: "item2"}}
+	section := newSectionWithItems(items, nil)
+	section.SetSize(100, 30)
+
+	section.Update(tea.MouseClickMsg{X: 2, Y: listItemRow(t, section, 1), Button: tea.MouseLeft})
+
+	if section.List.Index() != 1 {
+		t.Errorf("clicking the second item should select index 1, got %d", section.List.Index())
 	}
 }

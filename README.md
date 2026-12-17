@@ -5,7 +5,7 @@
 [![Lint](https://github.com/GustavoCaso/docker-dash/actions/workflows/go-lint.yml/badge.svg)](https://github.com/GustavoCaso/docker-dash/actions/workflows/go-lint.yml)
 [![License](https://img.shields.io/github/license/GustavoCaso/docker-dash)](./LICENSE)
 
-A keyboard-first Docker dashboard for the terminal.
+A keyboard-first Docker dashboard for the terminal, with mouse support for navigation.
 
 Manage containers, images, volumes, networks, and compose projects without leaving your shell.
 
@@ -28,6 +28,7 @@ Switching between Docker commands and a GUI breaks focus. `docker-dash` keeps th
 - Start, stop, restart, and remove containers and compose projects
 - Exec into running containers without leaving the TUI
 - Filter resources quickly and inspect image layers
+- Navigate with the mouse: click sections, panel tabs, and list items, and scroll lists and panels with the wheel
 - Clean up unused resources with prune actions
 - Check for image updates from the registry on a configurable interval and pull updates in one keystroke
 
@@ -68,6 +69,7 @@ docker-dash
 4. Filter the current list with `/`
 5. Refresh with `r` and open help with `?`
 6. Manage resources with contextual actions such as `s`, `D`, `P`, `+`, and `c`
+7. Prefer the mouse? Click a section, panel tab, or list item, and scroll with the wheel
 
 ## Great fit for
 

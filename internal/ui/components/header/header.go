@@ -63,6 +63,17 @@ type Header struct {
 	width       int
 }
 
+var Tabs = []struct {
+		ID  string
+		Idx SectionIndex
+	}{
+		{"images", ImageIndex},
+		{"containers", ContainerIndex},
+		{"volumes", VolumeIndex},
+		{"networks", NetworkIndex},
+		{"compose", ComposeIndex},
+	}
+
 // New creates a new header with all sections.
 func New(version string, zoneManager *zone.Manager) *Header {
 	return &Header{

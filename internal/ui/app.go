@@ -300,8 +300,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case tea.MouseMsg:
-		// Mouse events only concern the visible section. Coordinates are
-		// translated so the section sees them relative to its own origin.
+		// Clicks on a header tab switch sections. Every other mouse event only
+		// concerns the visible section, with coordinates translated so the
+		// section sees them relative to its own origin.
+		if click, isClick := msg.(tea.MouseClickMsg); isClick && m.handleHeaderClick(click) {
+			return m, tea.Batch(cmds...)
+		}
 		model, cmd := m.forwardMouseToActive(msg)
 		cmds = append(cmds, cmd)
 		return model, tea.Batch(cmds...)
@@ -431,22 +435,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, cmd, tea.Tick(m.refreshInterval, func(_ time.Time) tea.Msg {
 			return autoRefreshMsg{}
 		}))
-		return m, tea.Batch(cmds...)
-
-	case tea.MouseClickMsg:
-		switch {
-		case m.zoneManager.Get("images").InBounds(msg):
-			m.header.MoveMouse(header.ImageIndex)
-		case m.zoneManager.Get("containers").InBounds(msg):
-			m.header.MoveMouse(header.ContainerIndex)
-		case m.zoneManager.Get("volumes").InBounds(msg):
-			m.header.MoveMouse(header.VolumeIndex)
-		case m.zoneManager.Get("networks").InBounds(msg):
-			m.header.MoveMouse(header.NetworkIndex)
-		case m.zoneManager.Get("compose").InBounds(msg):
-			m.header.MoveMouse(header.ComposeIndex)
-		}
-
 		return m, tea.Batch(cmds...)
 
 	case tea.KeyPressMsg:
@@ -728,6 +716,18 @@ func (m *model) forwardMessageToActive(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd := section.Update(msg)
 
 	return m, cmd
+}
+
+// handleHeaderClick switches to the section whose header tab is under the
+// click. It reports whether the click landed on a tab.
+func (m *model) handleHeaderClick(msg tea.MouseClickMsg) bool {
+	for _, tab := range header.Tabs {
+		if m.zoneManager.Get(tab.ID).InBounds(msg) {
+			m.header.MoveMouse(tab.Idx)
+			return true
+		}
+	}
+	return false
 }
 
 // forwardMouseToActive forwards a mouse event to the active section with its
