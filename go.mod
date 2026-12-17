@@ -1,6 +1,6 @@
 module github.com/GustavoCaso/docker-dash
 
-go 1.26.5
+go 1.27.1
 
 require (
 	charm.land/bubbles/v2 v2.1.0
@@ -19,6 +19,7 @@ require (
 	github.com/docker/compose/v2 v2.40.3
 	github.com/docker/docker v28.5.1+incompatible
 	github.com/docker/go-connections v0.6.0
+	github.com/lrstanley/bubblezone/v2 v2.0.1
 	github.com/moby/docker-image-spec v1.3.1
 	github.com/taigrr/bubbleterm v0.3.5
 	golang.org/x/exp v0.0.0-20260312153236-7ab1446f8b90
@@ -63,7 +64,7 @@ require (
 	github.com/charmbracelet/x/exp/strings v0.0.0-20240722160745-212f7b056ed0 // indirect
 	github.com/charmbracelet/x/term v0.2.2 // indirect
 	github.com/charmbracelet/x/termios v0.1.1 // indirect
-	github.com/charmbracelet/x/vt v0.0.0-20260816001655-68d539dca504 // indirect
+	github.com/charmbracelet/x/vt v0.0.0-20260920004010-53e2afe73ae5 // indirect
 	github.com/charmbracelet/x/windows v0.2.2 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
@@ -124,7 +125,6 @@ require (
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/klauspost/compress v1.18.7 // indirect
 	github.com/lrstanley/bubblezone v0.0.0-20240914071701-b48c55a5e78e // indirect
-	github.com/lrstanley/bubblezone/v2 v2.0.1 // indirect
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
 	github.com/mailru/easyjson v0.7.7 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
@@ -232,3 +232,5 @@ require (
 	sigs.k8s.io/yaml v1.6.0 // indirect
 	tags.cncf.io/container-device-interface v1.1.0 // indirect
 )
+
+replace github.com/taigrr/bubbleterm => github.com/GustavoCaso/bubbleterm v0.0.0-20261201074352-48af56f6698c
