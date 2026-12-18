@@ -1,39 +1,44 @@
 package client
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"os"
 	"path/filepath"
 	"testing"
+
+	cliconfig "github.com/docker/cli/cli/config"
+	"github.com/docker/cli/cli/config/configfile"
+	"github.com/docker/cli/cli/context/docker"
+	"github.com/docker/cli/cli/context/store"
 
 	"github.com/GustavoCaso/docker-dash/internal/config"
 )
 
-// writeDockerConfig creates a Docker CLI config dir holding config.json (when
-// currentContext is non-empty) and one context store entry per name → host.
+// writeDockerConfig creates a Docker CLI config dir with currentContext
+// selected in config.json (skipped when empty) and one context per
+// name → docker endpoint host. The files are written by the CLI's own config
+// and context store packages, so they match what `docker context create` does.
 func writeDockerConfig(t *testing.T, currentContext string, contexts map[string]string) string {
 	t.Helper()
 
 	dir := t.TempDir()
 
 	if currentContext != "" {
-		cfg := `{"auths":{},"currentContext":"` + currentContext + `"}`
-		if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfg), 0o600); err != nil {
-			t.Fatalf("WriteFile config.json: %v", err)
+		configFile := configfile.New(filepath.Join(dir, cliconfig.ConfigFileName))
+		configFile.CurrentContext = currentContext
+		if err := configFile.Save(); err != nil {
+			t.Fatalf("saving config.json: %v", err)
 		}
 	}
 
+	contextStore := newContextStore(dir)
 	for name, host := range contexts {
-		digest := sha256.Sum256([]byte(name))
-		metaDir := filepath.Join(dir, "contexts", "meta", hex.EncodeToString(digest[:]))
-		if err := os.MkdirAll(metaDir, 0o700); err != nil {
-			t.Fatalf("MkdirAll: %v", err)
+		metadata := store.Metadata{
+			Name: name,
+			Endpoints: map[string]any{
+				docker.DockerEndpoint: docker.EndpointMeta{Host: host},
+			},
 		}
-		meta := `{"Name":"` + name + `","Metadata":{},"Endpoints":{"docker":{"Host":"` + host +
-			`","SkipTLSVerify":false}}}`
-		if err := os.WriteFile(filepath.Join(metaDir, "meta.json"), []byte(meta), 0o600); err != nil {
-			t.Fatalf("WriteFile meta.json: %v", err)
+		if err := contextStore.CreateOrUpdate(metadata); err != nil {
+			t.Fatalf("creating context %q: %v", name, err)
 		}
 	}
 
@@ -114,13 +119,9 @@ func TestActiveContextEndpoint_LoadsTLSMaterial(t *testing.T) {
 
 	dir := writeDockerConfig(t, "secure", map[string]string{"secure": "tcp://10.0.0.1:2376"})
 
-	digest := sha256.Sum256([]byte("secure"))
-	tlsDir := filepath.Join(dir, "contexts", "tls", hex.EncodeToString(digest[:]), "docker")
-	if err := os.MkdirAll(tlsDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(tlsDir, "ca.pem"), []byte("test-ca"), 0o600); err != nil {
-		t.Fatalf("WriteFile ca.pem: %v", err)
+	tlsData := &store.EndpointTLSData{Files: map[string][]byte{"ca.pem": []byte("test-ca")}}
+	if err := newContextStore(dir).ResetEndpointTLSMaterial("secure", docker.DockerEndpoint, tlsData); err != nil {
+		t.Fatalf("storing TLS material: %v", err)
 	}
 
 	endpoint, ok, err := activeContextEndpoint(envFrom(map[string]string{"DOCKER_CONFIG": dir}))

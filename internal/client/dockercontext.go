@@ -52,10 +52,7 @@ func activeContextEndpoint(getenv func(string) string) (docker.Endpoint, bool, e
 		return docker.Endpoint{}, false, nil
 	}
 
-	contextStore := store.New(filepath.Join(configDir, contextsDir), store.NewConfig(
-		nil, // context-level metadata is not needed
-		store.EndpointTypeGetter(docker.DockerEndpoint, func() any { return &docker.EndpointMeta{} }),
-	))
+	contextStore := newContextStore(configDir)
 
 	metadata, err := contextStore.GetMetadata(name)
 	if err != nil {
@@ -73,6 +70,15 @@ func activeContextEndpoint(getenv func(string) string) (docker.Endpoint, bool, e
 	}
 
 	return endpoint, true, nil
+}
+
+// newContextStore opens the Docker CLI context store inside configDir, typed to
+// read docker endpoints.
+func newContextStore(configDir string) *store.ContextStore {
+	return store.New(filepath.Join(configDir, contextsDir), store.NewConfig(
+		nil, // context-level metadata is not needed
+		store.EndpointTypeGetter(docker.DockerEndpoint, func() any { return &docker.EndpointMeta{} }),
+	))
 }
 
 // dockerConfigDir returns the Docker CLI config directory: $DOCKER_CONFIG or
