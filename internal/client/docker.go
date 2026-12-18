@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"errors"
 	"log"
 	"os"
 	"strings"
@@ -54,11 +53,7 @@ func NewDockerClientFromConfig(cfg config.DockerConfig) (Client, error) {
 	c.images = &imageService{cli: cli}
 	c.volumes = &volumeService{cli: cli}
 	c.networks = &networkService{cli: cli}
-	c.compose, err = newComposeProjectService(composeCfg, cli)
-	if err != nil {
-		_ = cli.Close()
-		return nil, err
-	}
+	c.compose = newComposeProjectService(composeCfg, cli)
 	return c, nil
 }
 
@@ -86,8 +81,7 @@ func connectionOpts(cfg config.DockerConfig, getenv func(string) string) ([]clie
 	}
 
 	// The docker CLI resolves the same context on its own, TLS material
-	// included. Only ssh:// hosts need compose to read the project files from
-	// the remote host.
+	// included. Only ssh:// hosts need compose to run on the remote host.
 	composeHost := ""
 	if isSSHHost(endpoint.Host) {
 		composeHost = endpoint.Host
@@ -178,7 +172,7 @@ func (c *dockerClient) Ping(ctx context.Context) error {
 
 func (c *dockerClient) Close() error {
 	log.Printf("[docker] Close")
-	return errors.Join(c.cli.Close(), c.compose.Close())
+	return c.cli.Close()
 }
 
 func (c *dockerClient) Kill(ctx context.Context, id string, signal string) error {

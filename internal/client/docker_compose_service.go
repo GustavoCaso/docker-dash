@@ -4,20 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
-	composegocli "github.com/compose-spec/compose-go/v2/cli"
-	"github.com/compose-spec/compose-go/v2/loader"
-	composetypes "github.com/compose-spec/compose-go/v2/types"
-	"github.com/docker/cli/cli/command"
-	"github.com/docker/cli/cli/flags"
-	composeapi "github.com/docker/compose/v2/pkg/api"
-	composepkg "github.com/docker/compose/v2/pkg/compose"
 	containerapi "github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	dockerclient "github.com/docker/docker/client"
@@ -27,22 +20,32 @@ import (
 
 var ErrComposeProjectNameAmbiguous = errors.New("compose project name is ambiguous")
 
-type composeSDK interface {
-	Up(ctx context.Context, project *composetypes.Project, options composeapi.UpOptions) error
-	Down(ctx context.Context, projectName string, options composeapi.DownOptions) error
-	Start(ctx context.Context, projectName string, options composeapi.StartOptions) error
-	Stop(ctx context.Context, projectName string, options composeapi.StopOptions) error
-	Restart(ctx context.Context, projectName string, options composeapi.RestartOptions) error
+// Labels Docker Compose sets on every container it manages.
+const (
+	composeProjectLabel         = "com.docker.compose.project"
+	composeServiceLabel         = "com.docker.compose.service"
+	composeWorkingDirLabel      = "com.docker.compose.project.working_dir"
+	composeConfigFilesLabel     = "com.docker.compose.project.config_files"
+	composeEnvironmentFileLabel = "com.docker.compose.project.environment_file"
+)
+
+// commandRunner runs cmd and returns its combined stdout and stderr.
+type commandRunner func(cmd *exec.Cmd) ([]byte, error)
+
+func runCombined(cmd *exec.Cmd) ([]byte, error) {
+	return cmd.CombinedOutput()
 }
 
-// composeProjectService manages Compose projects using label discovery plus the
-// Docker Compose SDK for project actions.
+// composeProjectService discovers Compose projects from container labels and
+// runs project actions through the `docker compose` CLI. For ssh:// hosts the
+// CLI runs on the remote host, where the project's compose files live.
 type composeProjectService struct {
 	engineClient *dockerclient.Client
-	composeSvc   composeSDK
-	dockerCLI    *command.DockerCli
-	// Empty string means local Docker socket — no SSH file fetching needed.
+	// host is the configured daemon URL; empty means use the environment.
+	host string
+	// sshTarget is non-empty when host is an ssh:// URL.
 	sshTarget string
+	run       commandRunner
 }
 
 type composeProjectKey struct {
@@ -52,46 +55,13 @@ type composeProjectKey struct {
 	environmentFiles string
 }
 
-func newComposeProjectService(
-	cfg config.DockerConfig,
-	engineClient *dockerclient.Client,
-) (*composeProjectService, error) {
-	dockerCLI, err := command.NewDockerCli(
-		command.WithOutputStream(io.Discard),
-		command.WithErrorStream(io.Discard),
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	opts := flags.NewClientOptions()
-	if cfg.Host != "" {
-		opts.Hosts = []string{cfg.Host}
-	}
-
-	if cliErr := dockerCLI.Initialize(opts); cliErr != nil {
-		return nil, cliErr
-	}
-
-	svc := &composeProjectService{
+func newComposeProjectService(cfg config.DockerConfig, engineClient *dockerclient.Client) *composeProjectService {
+	return &composeProjectService{
 		engineClient: engineClient,
-		composeSvc: composepkg.NewComposeService(
-			dockerCLI,
-			composepkg.WithPrompt(func(string, bool) (bool, error) { return true, nil }),
-		),
-		dockerCLI: dockerCLI,
-		sshTarget: checkSSHTarget(cfg.Host),
+		host:         cfg.Host,
+		sshTarget:    checkSSHTarget(cfg.Host),
+		run:          runCombined,
 	}
-
-	return svc, nil
-}
-
-func (s *composeProjectService) Close() error {
-	if s.dockerCLI == nil {
-		return nil
-	}
-
-	return s.dockerCLI.Client().Close()
 }
 
 // List loads only Compose-managed containers and aggregates them into
@@ -107,12 +77,7 @@ func (s *composeProjectService) List(ctx context.Context) ([]ComposeProject, err
 	projectOrder := []composeProjectKey{}
 
 	for _, c := range containers {
-		key := composeProjectKey{
-			name:             c.Labels[composeapi.ProjectLabel],
-			workingDir:       c.Labels[composeapi.WorkingDirLabel],
-			configFiles:      c.Labels[composeapi.ConfigFilesLabel],
-			environmentFiles: c.Labels[composeapi.EnvironmentFileLabel],
-		}
+		key := projectKeyFromLabels(c.Labels)
 
 		proj, exists := projectMap[key]
 		if !exists {
@@ -126,7 +91,7 @@ func (s *composeProjectService) List(ctx context.Context) ([]ComposeProject, err
 			projectOrder = append(projectOrder, key)
 		}
 
-		serviceName := c.Labels[composeapi.ServiceLabel]
+		serviceName := c.Labels[composeServiceLabel]
 		if serviceName == "" {
 			serviceName = firstContainerName(c.Names)
 		}
@@ -152,35 +117,34 @@ func (s *composeProjectService) Up(ctx context.Context, project ComposeProject, 
 		return err
 	}
 
-	tmpDir := ""
-	if s.sshTarget != "" {
-		var mkErr error
-		tmpDir, mkErr = os.MkdirTemp("", "docker-dash-compose-*")
-		if mkErr != nil {
-			return fmt.Errorf("creating temp dir for remote compose files: %w", mkErr)
-		}
+	configPaths := splitLabelValues(project.ConfigFiles)
+	if len(configPaths) == 0 {
+		return fmt.Errorf("compose project %q has no config files label", project.Name)
 	}
 
-	loadedProject, err := s.loadComposeProject(ctx, project, tmpDir)
-	if err != nil {
-		return err
+	args := []string{"-p", project.Name}
+	if project.WorkingDir != "" {
+		args = append(args, "--project-directory", project.WorkingDir)
+	}
+	for _, path := range configPaths {
+		args = append(args, "-f", path)
+	}
+	for _, path := range splitLabelValues(project.EnvironmentFiles) {
+		args = append(args, "--env-file", path)
 	}
 
-	upOptions := composeapi.UpOptions{
-		Create: composeapi.CreateOptions{
-			Services:      nil,
-			RemoveOrphans: opts.RemoveOrphans,
-		},
-		Start: composeapi.StartOptions{
-			Project: loadedProject,
-			Wait:    opts.Wait,
-		},
-	}
+	args = append(args, "up", "--detach", "--yes")
 	if opts.Build {
-		upOptions.Create.Build = &composeapi.BuildOptions{}
+		args = append(args, "--build")
+	}
+	if opts.RemoveOrphans {
+		args = append(args, "--remove-orphans")
+	}
+	if opts.Wait {
+		args = append(args, "--wait")
 	}
 
-	return s.composeSvc.Up(ctx, loadedProject, upOptions)
+	return s.compose(ctx, args...)
 }
 
 func (s *composeProjectService) Down(ctx context.Context, project ComposeProject, opts ComposeDownOptions) error {
@@ -188,11 +152,18 @@ func (s *composeProjectService) Down(ctx context.Context, project ComposeProject
 		return err
 	}
 
-	return s.composeSvc.Down(ctx, project.Name, composeapi.DownOptions{
-		RemoveOrphans: opts.RemoveOrphans,
-		Volumes:       opts.Volumes,
-		Images:        opts.Images,
-	})
+	args := []string{"-p", project.Name, "down"}
+	if opts.RemoveOrphans {
+		args = append(args, "--remove-orphans")
+	}
+	if opts.Volumes {
+		args = append(args, "--volumes")
+	}
+	if opts.Images != "" {
+		args = append(args, "--rmi", opts.Images)
+	}
+
+	return s.compose(ctx, args...)
 }
 
 func (s *composeProjectService) Start(ctx context.Context, project ComposeProject, _ ComposeStartOptions) error {
@@ -200,7 +171,7 @@ func (s *composeProjectService) Start(ctx context.Context, project ComposeProjec
 		return err
 	}
 
-	return s.composeSvc.Start(ctx, project.Name, composeapi.StartOptions{})
+	return s.compose(ctx, "-p", project.Name, "start")
 }
 
 func (s *composeProjectService) Stop(ctx context.Context, project ComposeProject, opts ComposeStopOptions) error {
@@ -208,7 +179,10 @@ func (s *composeProjectService) Stop(ctx context.Context, project ComposeProject
 		return err
 	}
 
-	return s.composeSvc.Stop(ctx, project.Name, composeapi.StopOptions{Timeout: opts.Timeout})
+	args := []string{"-p", project.Name, "stop"}
+	args = appendTimeout(args, opts.Timeout)
+
+	return s.compose(ctx, args...)
 }
 
 func (s *composeProjectService) Restart(
@@ -220,142 +194,90 @@ func (s *composeProjectService) Restart(
 		return err
 	}
 
-	return s.composeSvc.Restart(ctx, project.Name, composeapi.RestartOptions{
-		Timeout: opts.Timeout,
-		NoDeps:  opts.NoDeps,
-	})
+	args := []string{"-p", project.Name, "restart"}
+	args = appendTimeout(args, opts.Timeout)
+	if opts.NoDeps {
+		args = append(args, "--no-deps")
+	}
+
+	return s.compose(ctx, args...)
 }
 
-func (s *composeProjectService) loadComposeProject(
-	ctx context.Context,
-	project ComposeProject,
-	tmpDir string,
-) (*composetypes.Project, error) {
-	defer os.RemoveAll(tmpDir)
-
-	configPaths := splitLabelValues(project.ConfigFiles)
-	if len(configPaths) == 0 {
-		return nil, fmt.Errorf("compose project %q has no config files label", project.Name)
+func appendTimeout(args []string, timeout *time.Duration) []string {
+	if timeout == nil {
+		return args
 	}
 
-	projectOpts := []composegocli.ProjectOptionsFn{
-		composegocli.WithWorkingDirectory(project.WorkingDir),
-		composegocli.WithOsEnv,
-		composegocli.WithEnvFiles(splitLabelValues(project.EnvironmentFiles)...),
-		composegocli.WithDotEnv,
-		composegocli.WithName(project.Name),
-		composegocli.WithResolvedPaths(true),
+	return append(args, "--timeout", strconv.Itoa(int(timeout.Seconds())))
+}
+
+// compose runs `docker compose <args>` against the configured daemon.
+func (s *composeProjectService) compose(ctx context.Context, args ...string) error {
+	cmd := s.composeCmd(ctx, args)
+	log.Printf("[compose] exec: %s", strings.Join(cmd.Args, " "))
+
+	output, err := s.run(cmd)
+	if err != nil {
+		if detail := lastOutputLine(output); detail != "" {
+			return fmt.Errorf("docker compose %s: %w: %s", composeSubcommand(args), err, detail)
+		}
+		return fmt.Errorf("docker compose %s: %w", composeSubcommand(args), err)
 	}
+
+	return nil
+}
+
+// composeCmd builds the command for `docker compose <args>`.
+//
+// Commands run from a neutral directory: actions that only name the project
+// (down, start, ...) would otherwise pick up a compose file found in the
+// current directory or its parents.
+func (s *composeProjectService) composeCmd(ctx context.Context, args []string) *exec.Cmd {
+	composeArgs := append([]string{"compose", "--ansi", "never"}, args...)
 
 	if s.sshTarget != "" {
-		sshOpts, err := s.buildSSHProjectOpts(ctx, project, tmpDir)
-		if err != nil {
-			return nil, err
+		quoted := make([]string, 0, len(composeArgs))
+		for _, arg := range composeArgs {
+			quoted = append(quoted, shellQuote(arg))
 		}
-		projectOpts = sshOpts
+		remote := "cd / && docker " + strings.Join(quoted, " ")
+		//nolint:gosec // the target comes from the user's config; the remote command is shell-quoted
+		return exec.CommandContext(ctx, "ssh", "-T", "--", s.sshTarget, remote)
 	}
 
-	projectOptions, err := composegocli.NewProjectOptions(configPaths, projectOpts...)
-	if err != nil {
-		return nil, err
+	cmd := exec.CommandContext(ctx, "docker", composeArgs...)
+	cmd.Dir = os.TempDir()
+	if s.host != "" {
+		cmd.Env = append(os.Environ(), "DOCKER_HOST="+s.host)
 	}
 
-	loadedProject, err := projectOptions.LoadProject(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	// For SSH hosts the SDK resolves paths against the local temp dir. Remap
-	// everything back to the remote working dir so the remote Docker daemon
-	// resolves bind-mount sources correctly on its end.
-	if s.sshTarget != "" {
-		remapProjectPaths(loadedProject, project.WorkingDir)
-	}
-
-	applyComposeLabels(
-		loadedProject,
-		project.WorkingDir,
-		project.ConfigFiles,
-		splitLabelValues(project.EnvironmentFiles),
-	)
-
-	return loadedProject, nil
+	return cmd
 }
 
-func (s *composeProjectService) buildSSHProjectOpts(
-	ctx context.Context,
-	project ComposeProject,
-	tmpDir string,
-) ([]composegocli.ProjectOptionsFn, error) {
-	log.Printf("[compose] loadComposeProject: using SSH resource loader for target %q, tmpDir=%q", s.sshTarget, tmpDir)
-
-	sshLoader := newSSHResourceLoader(s.sshTarget, project.WorkingDir, tmpDir)
-
-	opts := []composegocli.ProjectOptionsFn{
-		composegocli.WithWorkingDirectory(project.WorkingDir),
-		composegocli.WithOsEnv,
-		composegocli.WithName(project.Name),
-		composegocli.WithResolvedPaths(true),
-		composegocli.WithResourceLoader(sshLoader),
-	}
-
-	// Env files are not loaded via ResourceLoader — pre-fetch them via the SSH
-	// loader and pass local paths to WithEnvFiles.
-	for _, remotePath := range splitLabelValues(project.EnvironmentFiles) {
-		localPath, fetchErr := sshLoader.Load(ctx, remotePath)
-		if fetchErr != nil {
-			log.Printf("[compose] loadComposeProject: failed to load environment file %s: %v", remotePath, fetchErr)
-			return []composegocli.ProjectOptionsFn{}, fetchErr
+// composeSubcommand returns the compose subcommand in args (e.g. "up") for
+// error messages.
+func composeSubcommand(args []string) string {
+	for i := 0; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "-") {
+			i++ // skip the flag's value
+			continue
 		}
-		opts = append(opts, composegocli.WithEnvFiles(localPath))
-	}
-	// Fetch the default .env;
-	dotenv := filepath.Join(project.WorkingDir, ".env")
-	dotEnvExists := sshLoader.FileExists(ctx, dotenv)
-	if dotEnvExists {
-		dotEnvPath, fetchErr := sshLoader.Load(ctx, dotenv)
-		if fetchErr != nil {
-			log.Printf("[compose] loadComposeProject: failed to load .env file %v", fetchErr)
-			return []composegocli.ProjectOptionsFn{}, fetchErr
-		}
-		opts = append(opts, composegocli.WithEnvFiles(dotEnvPath))
+		return args[i]
 	}
 
-	return opts, nil
+	return ""
 }
 
-// remapProjectPaths replaces any local temp dir prefix in a loaded project's
-// paths with the remote working dir, so the remote Docker daemon receives the
-// correct absolute paths for bind mounts and compose file references.
-func remapProjectPaths(project *composetypes.Project, remoteWorkingDir string) {
-	localTmpDir := project.WorkingDir
-	project.WorkingDir = remoteWorkingDir
-
-	for i, f := range project.ComposeFiles {
-		project.ComposeFiles[i] = remapPath(f, localTmpDir, remoteWorkingDir)
-	}
-
-	for name, service := range project.Services {
-		for i, vol := range service.Volumes {
-			if vol.Type == "bind" {
-				vol.Source = remapPath(vol.Source, localTmpDir, remoteWorkingDir)
-				service.Volumes[i] = vol
-			}
-		}
-		project.Services[name] = service
-	}
+// lastOutputLine returns the last non-empty line of output, which is where
+// docker compose reports the reason it failed.
+func lastOutputLine(output []byte) string {
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
 }
 
-func remapPath(path, localTmpDir, remoteWorkingDir string) string {
-	if path == localTmpDir {
-		return remoteWorkingDir
-	}
-
-	if strings.HasPrefix(path, localTmpDir+string(os.PathSeparator)) {
-		return remoteWorkingDir + path[len(localTmpDir):]
-	}
-
-	return path
+// shellQuote quotes s for a POSIX shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func (s *composeProjectService) ensureProjectNameUnique(ctx context.Context, project ComposeProject) error {
@@ -372,13 +294,7 @@ func (s *composeProjectService) ensureProjectNameUnique(ctx context.Context, pro
 	}
 
 	for _, existing := range containers {
-		existingKey := composeProjectKey{
-			name:             existing.Labels[composeapi.ProjectLabel],
-			workingDir:       existing.Labels[composeapi.WorkingDirLabel],
-			configFiles:      existing.Labels[composeapi.ConfigFilesLabel],
-			environmentFiles: existing.Labels[composeapi.EnvironmentFileLabel],
-		}
-		if existingKey != targetKey {
+		if projectKeyFromLabels(existing.Labels) != targetKey {
 			return fmt.Errorf("%w: %s", ErrComposeProjectNameAmbiguous, project.Name)
 		}
 	}
@@ -386,41 +302,28 @@ func (s *composeProjectService) ensureProjectNameUnique(ctx context.Context, pro
 	return nil
 }
 
+func projectKeyFromLabels(labels map[string]string) composeProjectKey {
+	return composeProjectKey{
+		name:             labels[composeProjectLabel],
+		workingDir:       labels[composeWorkingDirLabel],
+		configFiles:      labels[composeConfigFilesLabel],
+		environmentFiles: labels[composeEnvironmentFileLabel],
+	}
+}
+
 func (s *composeProjectService) listComposeContainers(
 	ctx context.Context,
 	projectName string,
 ) ([]containerapi.Summary, error) {
-	filterArgs := filters.NewArgs(filters.Arg("label", composeapi.ProjectLabel))
+	filterArgs := filters.NewArgs(filters.Arg("label", composeProjectLabel))
 	if projectName != "" {
-		filterArgs.Add("label", fmt.Sprintf("%s=%s", composeapi.ProjectLabel, projectName))
+		filterArgs.Add("label", fmt.Sprintf("%s=%s", composeProjectLabel, projectName))
 	}
 
 	return s.engineClient.ContainerList(ctx, containerapi.ListOptions{
 		All:     true,
 		Filters: filterArgs,
 	})
-}
-
-func applyComposeLabels(project *composetypes.Project, workingDir, configFiles string, envFiles []string) {
-	for name, service := range project.Services {
-		if service.CustomLabels == nil {
-			service.CustomLabels = map[string]string{}
-		}
-
-		service.CustomLabels[composeapi.ProjectLabel] = project.Name
-		service.CustomLabels[composeapi.ServiceLabel] = name
-		service.CustomLabels[composeapi.VersionLabel] = composeapi.ComposeVersion
-		// Use the original remote paths from container labels, not SDK-resolved
-		// paths which may point to local temp files on SSH hosts.
-		service.CustomLabels[composeapi.WorkingDirLabel] = workingDir
-		service.CustomLabels[composeapi.ConfigFilesLabel] = configFiles
-		service.CustomLabels[composeapi.OneoffLabel] = "False"
-		if len(envFiles) > 0 {
-			service.CustomLabels[composeapi.EnvironmentFileLabel] = strings.Join(envFiles, ",")
-		}
-
-		project.Services[name] = service
-	}
 }
 
 func splitLabelValues(values string) []string {
@@ -459,78 +362,3 @@ func checkSSHTarget(host string) string {
 
 	return ""
 }
-
-// sshResourceLoader implements loader.ResourceLoader by fetching remote files
-// over SSH on demand. All fetched files land in a shared tmpDir so that
-// relative cross-references between compose files resolve correctly.
-type sshResourceLoader struct {
-	sshTarget        string
-	remoteWorkingDir string
-	tmpDir           string
-}
-
-func newSSHResourceLoader(sshTarget, remoteWorkingDir, tmpDir string) *sshResourceLoader {
-	return &sshResourceLoader{
-		sshTarget:        sshTarget,
-		remoteWorkingDir: remoteWorkingDir,
-		tmpDir:           tmpDir,
-	}
-}
-
-// Accept returns true for plain file paths so they can be fetched from the remote host.
-// It intentionally ignores URL-like paths so built-in protocol loaders (http/https/oci/git, etc.) can handle them.
-func (r *sshResourceLoader) Accept(path string) bool {
-	return !strings.Contains(path, "://")
-}
-
-// Load fetches the remote file via SSH and writes it to the shared temp dir.
-// Relative paths are resolved against the remote working directory.
-// Returns the local path so the Compose SDK can read it normally.
-func (r *sshResourceLoader) Load(ctx context.Context, path string) (string, error) {
-	remotePath := path
-	if !filepath.IsAbs(remotePath) {
-		remotePath = filepath.Join(r.remoteWorkingDir, remotePath)
-	}
-
-	remotePath = filepath.Clean(remotePath)
-
-	localPath := filepath.Join(r.tmpDir, strings.TrimPrefix(remotePath, string(os.PathSeparator)))
-
-	// Return cached copy if already fetched.
-	if _, err := os.Stat(localPath); err == nil {
-		return localPath, nil
-	}
-
-	log.Printf("[compose] sshResourceLoader: fetching %q from %q", remotePath, r.sshTarget)
-	//nolint:gosec // remotePath is derived from Docker container labels on the remote host
-	content, err := exec.CommandContext(ctx, "ssh", r.sshTarget, "cat", "--", remotePath).Output()
-	if err != nil {
-		return "", fmt.Errorf("ssh cat %s:%s: %w", r.sshTarget, remotePath, err)
-	}
-
-	if mkdirErr := os.MkdirAll(filepath.Dir(localPath), 0o700); mkdirErr != nil {
-		return "", mkdirErr
-	}
-
-	if writeErr := os.WriteFile(localPath, content, 0o600); writeErr != nil {
-		return "", writeErr
-	}
-
-	return localPath, nil
-}
-
-func (r *sshResourceLoader) FileExists(ctx context.Context, path string) bool {
-	log.Printf("[compose] sshResourceLoader: check file exists %q", path)
-	//nolint:gosec // remotePath is derived from Docker container labels on the remote host
-	_, err := exec.CommandContext(ctx, "ssh", r.sshTarget, "test", "-e", path).Output()
-	return err == nil
-}
-
-// Dir returns the local temp dir so that when the SDK rebuilds ResourceLoaders
-// for included files it sets localResourceLoader.WorkingDir to our temp dir,
-// not the remote path.
-func (r *sshResourceLoader) Dir(_ string) string {
-	return r.tmpDir
-}
-
-var _ loader.ResourceLoader = (*sshResourceLoader)(nil)
