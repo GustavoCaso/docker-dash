@@ -254,3 +254,4 @@ Tests use a mock Docker client, so no Docker daemon is required.
 
 - Go 1.26+
 - Docker (optional — falls back to mock data without it)
+- The `docker compose` CLI plugin for compose project actions (up, down, start, stop, restart). For `ssh://` hosts it must be installed on the remote host, where the actions run.
