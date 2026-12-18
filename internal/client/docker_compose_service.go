@@ -234,8 +234,8 @@ func (s *composeProjectService) compose(ctx context.Context, args ...string) err
 // composeEnvOverrides are the variables the docker compose CLI reads to pick
 // compose files, project name, profiles and env files. Every action derives
 // those from container labels, so values exported in the user's shell must not
-// leak in (e.g. COMPOSE_FILE turning a name-only `down` into one that loads
-// unrelated files).
+// leak in (e.g. COMPOSE_PROFILES starting extra services on `up`, or
+// COMPOSE_ENV_FILES replacing the project's .env).
 var composeEnvOverrides = []string{ //nolint:gochecknoglobals // read-only list
 	"COMPOSE_FILE",
 	"COMPOSE_PROJECT_NAME",
