@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -218,6 +219,9 @@ func (s *composeProjectService) compose(ctx context.Context, args ...string) err
 
 	output, err := s.run(cmd)
 	if err != nil {
+		// The error banner only has room for one line; keep the full output
+		// in the debug log.
+		log.Printf("[compose] exec failed: %v\n%s", err, output)
 		if detail := lastOutputLine(output); detail != "" {
 			return fmt.Errorf("docker compose %s: %w: %s", composeSubcommand(args), err, detail)
 		}
@@ -225,6 +229,18 @@ func (s *composeProjectService) compose(ctx context.Context, args ...string) err
 	}
 
 	return nil
+}
+
+// composeEnvOverrides are the variables the docker compose CLI reads to pick
+// compose files, project name, profiles and env files. Every action derives
+// those from container labels, so values exported in the user's shell must not
+// leak in (e.g. COMPOSE_FILE turning a name-only `down` into one that loads
+// unrelated files).
+var composeEnvOverrides = []string{ //nolint:gochecknoglobals // read-only list
+	"COMPOSE_FILE",
+	"COMPOSE_PROJECT_NAME",
+	"COMPOSE_PROFILES",
+	"COMPOSE_ENV_FILES",
 }
 
 // composeCmd builds the command for `docker compose <args>`.
@@ -236,22 +252,44 @@ func (s *composeProjectService) composeCmd(ctx context.Context, args []string) *
 	composeArgs := append([]string{"compose", "--ansi", "never"}, args...)
 
 	if s.sshTarget != "" {
-		quoted := make([]string, 0, len(composeArgs))
-		for _, arg := range composeArgs {
-			quoted = append(quoted, shellQuote(arg))
+		remote := []string{"env"}
+		for _, name := range composeEnvOverrides {
+			remote = append(remote, "-u", name)
 		}
-		remote := "cd / && docker " + strings.Join(quoted, " ")
+		remote = append(remote, "docker")
+		for _, arg := range composeArgs {
+			remote = append(remote, shellQuote(arg))
+		}
+		// BatchMode stops ssh from prompting for a password or host key on the
+		// terminal the TUI owns; it fails with an error instead.
 		//nolint:gosec // the target comes from the user's config; the remote command is shell-quoted
-		return exec.CommandContext(ctx, "ssh", "-T", "--", s.sshTarget, remote)
+		return exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "--", s.sshTarget,
+			"cd / && "+strings.Join(remote, " "))
 	}
 
 	cmd := exec.CommandContext(ctx, "docker", composeArgs...)
 	cmd.Dir = os.TempDir()
-	if s.host != "" {
-		cmd.Env = append(os.Environ(), "DOCKER_HOST="+s.host)
-	}
+	cmd.Env = composeEnv(os.Environ(), s.host)
 
 	return cmd
+}
+
+// composeEnv returns environ without composeEnvOverrides, plus DOCKER_HOST
+// when host is set.
+func composeEnv(environ []string, host string) []string {
+	env := make([]string, 0, len(environ)+1)
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+		if !slices.Contains(composeEnvOverrides, name) {
+			env = append(env, kv)
+		}
+	}
+
+	if host != "" {
+		env = append(env, "DOCKER_HOST="+host)
+	}
+
+	return env
 }
 
 // composeSubcommand returns the compose subcommand in args (e.g. "up") for

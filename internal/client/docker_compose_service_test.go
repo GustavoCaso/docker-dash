@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -411,7 +412,7 @@ func TestComposeProjectService_SetsDockerHostForConfiguredHost(t *testing.T) {
 	}
 }
 
-func TestComposeProjectService_InheritsEnvironmentWithoutConfiguredHost(t *testing.T) {
+func TestComposeProjectService_LocalCommandUsesScrubbedEnvironment(t *testing.T) {
 	t.Parallel()
 
 	service, runner := newTestComposeService(t, newTestEngineClient(t, emptyContainerList(t)), "")
@@ -420,8 +421,51 @@ func TestComposeProjectService_InheritsEnvironmentWithoutConfiguredHost(t *testi
 		t.Fatalf("Start() error = %v", err)
 	}
 
-	if env := runner.cmds[0].Env; env != nil {
-		t.Fatalf("expected inherited environment, got %q", env)
+	if got, want := runner.cmds[0].Env, composeEnv(os.Environ(), ""); !slices.Equal(got, want) {
+		t.Fatalf("command env = %q\nwant          %q", got, want)
+	}
+}
+
+func TestComposeEnv(t *testing.T) {
+	t.Parallel()
+
+	environ := []string{
+		"HOME=/home/me",
+		"COMPOSE_FILE=/elsewhere/compose.yml",
+		"COMPOSE_PROJECT_NAME=other",
+		"COMPOSE_PROFILES=debug",
+		"COMPOSE_ENV_FILES=/elsewhere/.env",
+		"COMPOSE_PARALLEL_LIMIT=4",
+		"DOCKER_CONTEXT=orbstack",
+	}
+
+	tests := []struct {
+		name string
+		host string
+		want []string
+	}{
+		{
+			name: "drops compose selection overrides",
+			want: []string{"HOME=/home/me", "COMPOSE_PARALLEL_LIMIT=4", "DOCKER_CONTEXT=orbstack"},
+		},
+		{
+			name: "adds DOCKER_HOST for a configured host",
+			host: "tcp://10.0.0.5:2375",
+			want: []string{
+				"HOME=/home/me", "COMPOSE_PARALLEL_LIMIT=4", "DOCKER_CONTEXT=orbstack",
+				"DOCKER_HOST=tcp://10.0.0.5:2375",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := composeEnv(environ, tc.host); !slices.Equal(got, tc.want) {
+				t.Fatalf("composeEnv() = %q\nwant         %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -449,8 +493,9 @@ func TestComposeProjectService_RunsOverSSHForSSHHost(t *testing.T) {
 	}
 
 	want := []string{
-		"-T", "--", "ssh://alice@myhost:2222",
-		"cd / && docker 'compose' '--ansi' 'never' '-p' 'web' " +
+		"-T", "-o", "BatchMode=yes", "--", "ssh://alice@myhost:2222",
+		"cd / && env -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_PROFILES -u COMPOSE_ENV_FILES " +
+			"docker 'compose' '--ansi' 'never' '-p' 'web' " +
 			`'--project-directory' '/srv/it'\''s web' '-f' '/srv/it'\''s web/compose.yml' ` +
 			"'up' '--detach' '--yes'",
 	}
