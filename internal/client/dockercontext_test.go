@@ -1,13 +1,19 @@
 package client
 
 import (
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	cliconfig "github.com/docker/cli/cli/config"
 	"github.com/docker/cli/cli/config/configfile"
+	clicontext "github.com/docker/cli/cli/context"
 	"github.com/docker/cli/cli/context/docker"
 	"github.com/docker/cli/cli/context/store"
+	"github.com/docker/docker/client"
 
 	"github.com/GustavoCaso/docker-dash/internal/config"
 )
@@ -198,6 +204,76 @@ func TestConnectionOpts_ComposeHost(t *testing.T) {
 			}
 			if composeHost != tc.wantComposeHost {
 				t.Fatalf("compose host = %q, want %q", composeHost, tc.wantComposeHost)
+			}
+		})
+	}
+}
+
+func TestEndpointOpts_Connects(t *testing.T) {
+	t.Parallel()
+
+	ping := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Api-Version", "1.45")
+	})
+
+	plain := httptest.NewServer(ping)
+	t.Cleanup(plain.Close)
+	secure := httptest.NewTLSServer(ping)
+	t.Cleanup(secure.Close)
+
+	serverCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: secure.Certificate().Raw})
+	tcpHost := func(server *httptest.Server) string {
+		return "tcp://" + strings.TrimPrefix(strings.TrimPrefix(server.URL, "https://"), "http://")
+	}
+
+	tests := []struct {
+		name     string
+		endpoint docker.Endpoint
+		wantErr  bool
+	}{
+		{
+			name:     "plain tcp",
+			endpoint: docker.Endpoint{EndpointMeta: docker.EndpointMeta{Host: tcpHost(plain)}},
+		},
+		{
+			name: "tls with the endpoint CA",
+			endpoint: docker.Endpoint{
+				EndpointMeta: docker.EndpointMeta{Host: tcpHost(secure)},
+				TLSData:      &clicontext.TLSData{CA: serverCA},
+			},
+		},
+		{
+			name: "tls with verification skipped",
+			endpoint: docker.Endpoint{
+				EndpointMeta: docker.EndpointMeta{Host: tcpHost(secure), SkipTLSVerify: true},
+			},
+		},
+		{
+			name: "tls rejects an untrusted certificate",
+			endpoint: docker.Endpoint{
+				EndpointMeta: docker.EndpointMeta{Host: tcpHost(secure)},
+				TLSData:      &clicontext.TLSData{},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			opts, err := endpointOpts(tc.endpoint)
+			if err != nil {
+				t.Fatalf("endpointOpts() error = %v", err)
+			}
+			cli, err := client.NewClientWithOpts(opts...)
+			if err != nil {
+				t.Fatalf("NewClientWithOpts() error = %v", err)
+			}
+			t.Cleanup(func() { _ = cli.Close() })
+
+			if _, err = cli.Ping(t.Context()); (err != nil) != tc.wantErr {
+				t.Fatalf("Ping() error = %v, wantErr %v", err, tc.wantErr)
 			}
 		})
 	}

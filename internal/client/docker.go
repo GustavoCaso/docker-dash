@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"log"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/docker/cli/cli/context/docker"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/client"
+	mobyclient "github.com/moby/moby/client"
 
 	"github.com/GustavoCaso/docker-dash/internal/config"
 )
@@ -62,7 +64,7 @@ func NewDockerClientFromConfig(cfg config.DockerConfig) (Client, error) {
 func connectionOpts(cfg config.DockerConfig, getenv func(string) string) ([]client.Opt, string, error) {
 	if cfg.Host != "" {
 		endpoint := docker.Endpoint{EndpointMeta: docker.EndpointMeta{Host: cfg.Host}}
-		opts, err := endpoint.ClientOpts()
+		opts, err := endpointOpts(endpoint)
 		return opts, cfg.Host, err
 	}
 
@@ -75,7 +77,7 @@ func connectionOpts(cfg config.DockerConfig, getenv func(string) string) ([]clie
 	}
 
 	log.Printf("[docker] using docker context host %s", endpoint.Host)
-	opts, err := endpoint.ClientOpts()
+	opts, err := endpointOpts(endpoint)
 	if err != nil {
 		return nil, "", err
 	}
@@ -88,6 +90,35 @@ func connectionOpts(cfg config.DockerConfig, getenv func(string) string) ([]clie
 	}
 
 	return opts, composeHost, nil
+}
+
+// endpointOpts returns the engine client options to connect to endpoint.
+//
+// docker/cli v29 configures the github.com/moby/moby/client package, whose
+// options are incompatible with the github.com/docker/docker/client used here.
+// For ssh:// and TLS endpoints, a moby client built from those options supplies
+// the dialer (connection helper or TLS handshake included), so connections go
+// straight to the endpoint and ignore any HTTP proxy.
+func endpointOpts(endpoint docker.Endpoint) ([]client.Opt, error) {
+	cliOpts, err := endpoint.ClientOpts()
+	if err != nil {
+		return nil, err
+	}
+
+	dialClient, err := mobyclient.New(cliOpts...)
+	if err != nil {
+		return nil, err
+	}
+
+	opts := []client.Opt{client.WithHost(dialClient.DaemonHost())}
+	if isSSHHost(endpoint.Host) || endpoint.TLSData != nil || endpoint.SkipTLSVerify {
+		dial := dialClient.Dialer()
+		opts = append(opts, client.WithDialContext(func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dial(ctx)
+		}))
+	}
+
+	return append(opts, client.WithVersionFromEnv(), client.WithAPIVersionNegotiation()), nil
 }
 
 // isSSHHost reports whether host is an ssh:// URL.
