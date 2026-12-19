@@ -9,10 +9,8 @@ import (
 	"sync"
 	"time"
 
-	dockertypes "github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -23,14 +21,16 @@ type imageService struct {
 
 func (s *imageService) List(ctx context.Context) ([]Image, error) {
 	log.Printf("[docker] ImageList")
-	du, err := s.cli.DiskUsage(ctx, dockertypes.DiskUsageOptions{
-		Types: []dockertypes.DiskUsageObject{dockertypes.ImageObject},
+	du, err := s.cli.DiskUsage(ctx, client.DiskUsageOptions{
+		Images: true,
+		// Without Verbose, API 1.52+ omits the individual items.
+		Verbose: true,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	images := du.Images
+	images := du.Images.Items
 
 	result := make([]Image, len(images))
 	resultMap := sync.Map{}
@@ -75,8 +75,8 @@ func (s *imageService) FetchLayers(ctx context.Context, imageID string) []Layer 
 		return []Layer{}
 	}
 
-	layers := make([]Layer, 0, len(history))
-	for _, h := range history {
+	layers := make([]Layer, 0, len(history.Items))
+	for _, h := range history.Items {
 		layers = append(layers, Layer{
 			ID:      h.ID,
 			Command: h.CreatedBy,
@@ -131,7 +131,7 @@ func (s *imageService) CheckUpdate(ctx context.Context, img Image) (bool, error)
 		return false, nil
 	}
 
-	distribution, err := s.cli.DistributionInspect(ctx, img.Repo+":"+img.Tag, "")
+	distribution, err := s.cli.DistributionInspect(ctx, img.Repo+":"+img.Tag, client.DistributionInspectOptions{})
 	if err != nil {
 		return false, err
 	}
@@ -154,30 +154,33 @@ func (s *imageService) CheckUpdate(ctx context.Context, img Image) (bool, error)
 
 func (s *imageService) Remove(ctx context.Context, id string, force bool) error {
 	log.Printf("[docker] ImageRemove: id=%q force=%v", id, force)
-	_, err := s.cli.ImageRemove(ctx, id, image.RemoveOptions{Force: force})
+	_, err := s.cli.ImageRemove(ctx, id, client.ImageRemoveOptions{Force: force})
 	log.Printf("[docker] ImageRemove: done err=%v", err)
 	return err
 }
 
 func (s *imageService) Prune(ctx context.Context, opts PruneOptions) (PruneReport, error) {
 	log.Printf("[docker] ImagesPrune: all=%v", opts.All)
-	f := filters.Args{}
+	f := client.Filters{}
 	if opts.All {
-		f = filters.NewArgs(filters.Arg("dangling", "false"))
+		f.Add("dangling", "false")
 	}
-	r, err := s.cli.ImagesPrune(ctx, f)
+	result, err := s.cli.ImagePrune(ctx, client.ImagePruneOptions{Filters: f})
 	if err != nil {
 		return PruneReport{}, err
 	}
+	r := result.Report
 	log.Printf("[docker] ImagesPrune: deleted=%d spaceReclaimed=%d", len(r.ImagesDeleted), r.SpaceReclaimed)
 	return PruneReport{ItemsDeleted: len(r.ImagesDeleted), SpaceReclaimed: r.SpaceReclaimed}, nil
 }
 
 func (s *imageService) Pull(ctx context.Context, imageRef, platform string) error {
-	body, err := s.cli.ImagePull(ctx, imageRef, image.PullOptions{
-		Platform: platform,
-	})
+	opts := client.ImagePullOptions{}
+	if platform != "" {
+		opts.Platforms = []ocispec.Platform{parsePlatform(platform)}
+	}
 
+	body, err := s.cli.ImagePull(ctx, imageRef, opts)
 	if err != nil {
 		return err
 	}
@@ -187,4 +190,11 @@ func (s *imageService) Pull(ctx context.Context, imageRef, platform string) erro
 	}
 
 	return body.Close()
+}
+
+// parsePlatform splits an "os/arch[/variant]" string. The daemon validates it.
+func parsePlatform(platform string) ocispec.Platform {
+	osName, rest, _ := strings.Cut(platform, "/")
+	arch, variant, _ := strings.Cut(rest, "/")
+	return ocispec.Platform{OS: osName, Architecture: arch, Variant: variant}
 }

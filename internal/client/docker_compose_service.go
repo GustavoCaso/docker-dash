@@ -12,9 +12,8 @@ import (
 	"strings"
 	"time"
 
-	containerapi "github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	dockerclient "github.com/docker/docker/client"
+	containerapi "github.com/moby/moby/api/types/container"
+	dockerclient "github.com/moby/moby/client"
 
 	"github.com/GustavoCaso/docker-dash/internal/config"
 )
@@ -99,7 +98,7 @@ func (s *composeProjectService) List(ctx context.Context) ([]ComposeProject, err
 
 		proj.Services = append(proj.Services, ComposeServiceInfo{
 			Name:  serviceName,
-			State: c.State,
+			State: string(c.State),
 			Image: c.Image,
 		})
 	}
@@ -353,15 +352,19 @@ func (s *composeProjectService) listComposeContainers(
 	ctx context.Context,
 	projectName string,
 ) ([]containerapi.Summary, error) {
-	filterArgs := filters.NewArgs(filters.Arg("label", composeProjectLabel))
+	filterArgs := dockerclient.Filters{}.Add("label", composeProjectLabel)
 	if projectName != "" {
 		filterArgs.Add("label", fmt.Sprintf("%s=%s", composeProjectLabel, projectName))
 	}
 
-	return s.engineClient.ContainerList(ctx, containerapi.ListOptions{
+	result, err := s.engineClient.ContainerList(ctx, dockerclient.ContainerListOptions{
 		All:     true,
 		Filters: filterArgs,
 	})
+	if err != nil {
+		return nil, err
+	}
+	return result.Items, nil
 }
 
 func splitLabelValues(values string) []string {

@@ -3,15 +3,12 @@ package client
 import (
 	"context"
 	"log"
-	"net"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/docker/cli/cli/context/docker"
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/client"
-	mobyclient "github.com/moby/moby/client"
+	"github.com/moby/moby/client"
 
 	"github.com/GustavoCaso/docker-dash/internal/config"
 )
@@ -42,7 +39,7 @@ func NewDockerClientFromConfig(cfg config.DockerConfig) (Client, error) {
 		return nil, err
 	}
 
-	cli, err := client.NewClientWithOpts(opts...)
+	cli, err := client.New(opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +61,7 @@ func NewDockerClientFromConfig(cfg config.DockerConfig) (Client, error) {
 func connectionOpts(cfg config.DockerConfig, getenv func(string) string) ([]client.Opt, string, error) {
 	if cfg.Host != "" {
 		endpoint := docker.Endpoint{EndpointMeta: docker.EndpointMeta{Host: cfg.Host}}
-		opts, err := endpointOpts(endpoint)
+		opts, err := endpoint.ClientOpts()
 		return opts, cfg.Host, err
 	}
 
@@ -73,11 +70,11 @@ func connectionOpts(cfg config.DockerConfig, getenv func(string) string) ([]clie
 		log.Printf("[docker] resolving docker context: %v; using default host", err)
 	}
 	if !ok {
-		return []client.Opt{client.FromEnv, client.WithAPIVersionNegotiation()}, "", nil
+		return []client.Opt{client.FromEnv}, "", nil
 	}
 
 	log.Printf("[docker] using docker context host %s", endpoint.Host)
-	opts, err := endpointOpts(endpoint)
+	opts, err := endpoint.ClientOpts()
 	if err != nil {
 		return nil, "", err
 	}
@@ -92,35 +89,6 @@ func connectionOpts(cfg config.DockerConfig, getenv func(string) string) ([]clie
 	return opts, composeHost, nil
 }
 
-// endpointOpts returns the engine client options to connect to endpoint.
-//
-// docker/cli v29 configures the github.com/moby/moby/client package, whose
-// options are incompatible with the github.com/docker/docker/client used here.
-// For ssh:// and TLS endpoints, a moby client built from those options supplies
-// the dialer (connection helper or TLS handshake included), so connections go
-// straight to the endpoint and ignore any HTTP proxy.
-func endpointOpts(endpoint docker.Endpoint) ([]client.Opt, error) {
-	cliOpts, err := endpoint.ClientOpts()
-	if err != nil {
-		return nil, err
-	}
-
-	dialClient, err := mobyclient.New(cliOpts...)
-	if err != nil {
-		return nil, err
-	}
-
-	opts := []client.Opt{client.WithHost(dialClient.DaemonHost())}
-	if isSSHHost(endpoint.Host) || endpoint.TLSData != nil || endpoint.SkipTLSVerify {
-		dial := dialClient.Dialer()
-		opts = append(opts, client.WithDialContext(func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dial(ctx)
-		}))
-	}
-
-	return append(opts, client.WithVersionFromEnv(), client.WithAPIVersionNegotiation()), nil
-}
-
 // isSSHHost reports whether host is an ssh:// URL.
 func isSSHHost(host string) bool {
 	return strings.HasPrefix(host, "ssh://")
@@ -132,17 +100,18 @@ func (c *dockerClient) Volumes() VolumeService         { return c.volumes }
 func (c *dockerClient) Networks() NetworkService       { return c.networks }
 func (c *dockerClient) Compose() ComposeProjectService { return c.compose }
 func (c *dockerClient) Info(ctx context.Context) (SystemInfo, error) {
-	systemInfo, err := c.cli.Info(ctx)
+	infoResult, err := c.cli.Info(ctx, client.InfoOptions{})
 	if err != nil {
 		return SystemInfo{}, err
 	}
+	systemInfo := infoResult.Info
 
-	diskUsage, err := c.cli.DiskUsage(ctx, types.DiskUsageOptions{
-		Types: []types.DiskUsageObject{
-			types.ContainerObject,
-			types.ImageObject,
-			types.VolumeObject,
-		},
+	diskUsage, err := c.cli.DiskUsage(ctx, client.DiskUsageOptions{
+		Containers: true,
+		Images:     true,
+		Volumes:    true,
+		// Without Verbose, API 1.52+ omits the individual items.
+		Verbose: true,
 	})
 	if err != nil {
 		return SystemInfo{}, err
@@ -154,22 +123,18 @@ func (c *dockerClient) Info(ctx context.Context) (SystemInfo, error) {
 		containersSize int64
 	)
 
-	for _, usage := range diskUsage.Images {
-		if usage != nil {
-			imagesSize += usage.Size
-		}
+	for _, usage := range diskUsage.Images.Items {
+		imagesSize += usage.Size
 	}
 
-	for _, usage := range diskUsage.Volumes {
-		if usage != nil && usage.UsageData != nil {
+	for _, usage := range diskUsage.Volumes.Items {
+		if usage.UsageData != nil {
 			volumesSize += usage.UsageData.Size
 		}
 	}
 
-	for _, usage := range diskUsage.Containers {
-		if usage != nil {
-			containersSize += usage.SizeRootFs
-		}
+	for _, usage := range diskUsage.Containers.Items {
+		containersSize += usage.SizeRootFs
 	}
 
 	return SystemInfo{
@@ -185,7 +150,7 @@ func (c *dockerClient) Info(ctx context.Context) (SystemInfo, error) {
 			DriverStatus: systemInfo.DriverStatus,
 		},
 		DiskUsage: DiskUsage{
-			LayerSize:      diskUsage.LayersSize,
+			LayerSize:      diskUsage.Images.TotalSize,
 			ImagesSize:     imagesSize,
 			VolumesSize:    volumesSize,
 			ContainersSize: containersSize,
@@ -196,7 +161,7 @@ func (c *dockerClient) Info(ctx context.Context) (SystemInfo, error) {
 
 func (c *dockerClient) Ping(ctx context.Context) error {
 	log.Printf("[docker] Ping")
-	_, err := c.cli.Ping(ctx)
+	_, err := c.cli.Ping(ctx, client.PingOptions{})
 	log.Printf("[docker] Ping: done err=%v", err)
 	return err
 }
@@ -207,7 +172,7 @@ func (c *dockerClient) Close() error {
 }
 
 func (c *dockerClient) Kill(ctx context.Context, id string, signal string) error {
-	err := c.cli.ContainerKill(ctx, id, signal)
+	_, err := c.cli.ContainerKill(ctx, id, client.ContainerKillOptions{Signal: signal})
 	return err
 }
 

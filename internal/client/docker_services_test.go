@@ -10,6 +10,50 @@ import (
 
 const testCreated = "2026-01-02T03:04:05.000000006Z"
 
+const (
+	// legacyDiskUsageVersion is an API version using the /system/df response
+	// that lists every item at the top level.
+	legacyDiskUsageVersion = "1.48"
+	// diskUsageVersion is the first API version that groups /system/df by
+	// object type and only lists the items of verbose requests.
+	diskUsageVersion = "1.52"
+)
+
+type diskUsage struct {
+	layersSize int64
+	images     []map[string]any
+	containers []map[string]any
+	volumes    []map[string]any
+}
+
+// response encodes the disk usage the way the given API version does.
+func (d diskUsage) response(version string) map[string]any {
+	if version == legacyDiskUsageVersion {
+		return map[string]any{
+			"LayersSize": d.layersSize,
+			"Images":     d.images,
+			"Containers": d.containers,
+			"Volumes":    d.volumes,
+		}
+	}
+	return map[string]any{
+		"ImageUsage":     map[string]any{"TotalSize": d.layersSize, "Items": d.images},
+		"ContainerUsage": map[string]any{"Items": d.containers},
+		"VolumeUsage":    map[string]any{"Items": d.volumes},
+	}
+}
+
+// forEachDiskUsageVersion runs test against both /system/df response formats.
+func forEachDiskUsageVersion(t *testing.T, test func(t *testing.T, version string)) {
+	t.Helper()
+	for _, version := range []string{legacyDiskUsageVersion, diskUsageVersion} {
+		t.Run("API "+version, func(t *testing.T) {
+			t.Parallel()
+			test(t, version)
+		})
+	}
+}
+
 // fakeEngine answers GET requests with the canned JSON registered for the
 // request path (without the /vX.Y prefix).
 func fakeEngine(t *testing.T, responses map[string]any) http.HandlerFunc {
@@ -51,48 +95,52 @@ func containerInspectResponse(id string, network map[string]any, ports map[strin
 func TestContainerServiceList(t *testing.T) {
 	t.Parallel()
 
-	cli := newTestEngineClient(t, fakeEngine(t, map[string]any{
-		"/system/df": map[string]any{
-			"Containers": []map[string]any{{"Id": "connected"}, {"Id": "detached"}},
-		},
-		"/containers/connected/json": containerInspectResponse(
-			"connected",
-			map[string]any{"IPAddress": "172.17.0.2", "Gateway": "172.17.0.1"},
-			map[string]any{
-				"80/tcp":  []map[string]any{{"HostIp": "0.0.0.0", "HostPort": "8080"}},
-				"443/tcp": nil,
-			},
-		),
-		"/containers/detached/json": containerInspectResponse(
-			"detached",
-			map[string]any{"IPAddress": "", "Gateway": ""},
-			map[string]any{},
-		),
-	}))
+	forEachDiskUsageVersion(t, func(t *testing.T, version string) {
+		t.Helper()
 
-	containers, err := (&containerService{cli: cli}).List(context.Background())
-	if err != nil {
-		t.Fatalf("List() error = %v", err)
-	}
-	if len(containers) != 2 {
-		t.Fatalf("List() returned %d containers, want 2", len(containers))
-	}
+		cli := newTestEngineClientWithVersion(t, version, fakeEngine(t, map[string]any{
+			"/system/df": diskUsage{
+				containers: []map[string]any{{"Id": "connected"}, {"Id": "detached"}},
+			}.response(version),
+			"/containers/connected/json": containerInspectResponse(
+				"connected",
+				map[string]any{"IPAddress": "172.17.0.2", "Gateway": "172.17.0.1"},
+				map[string]any{
+					"80/tcp":  []map[string]any{{"HostIp": "0.0.0.0", "HostPort": "8080"}},
+					"443/tcp": nil,
+				},
+			),
+			"/containers/detached/json": containerInspectResponse(
+				"detached",
+				map[string]any{"IPAddress": "", "Gateway": ""},
+				map[string]any{},
+			),
+		}))
 
-	connected, detached := containers[0], containers[1]
-	if connected.Name != "connected" || detached.Name != "detached" {
-		t.Fatalf("unexpected order: %q, %q", connected.Name, detached.Name)
-	}
-	if got := connected.Networks[0]; got.IPAddress != "172.17.0.2" || got.Gateway != "172.17.0.1" {
-		t.Errorf("connected network = %+v", got)
-	}
-	if got := detached.Networks[0]; got.IPAddress != "" || got.Gateway != "" {
-		t.Errorf("detached network = %+v, want empty addresses", got)
-	}
+		containers, err := (&containerService{cli: cli}).List(context.Background())
+		if err != nil {
+			t.Fatalf("List() error = %v", err)
+		}
+		if len(containers) != 2 {
+			t.Fatalf("List() returned %d containers, want 2", len(containers))
+		}
 
-	wantPort := PortMapping{HostPort: 8080, ContainerPort: 80, Protocol: "tcp"}
-	if len(connected.Ports) != 1 || connected.Ports[0] != wantPort {
-		t.Errorf("connected ports = %+v, want [%+v]", connected.Ports, wantPort)
-	}
+		connected, detached := containers[0], containers[1]
+		if connected.Name != "connected" || detached.Name != "detached" {
+			t.Fatalf("unexpected order: %q, %q", connected.Name, detached.Name)
+		}
+		if got := connected.Networks[0]; got.IPAddress != "172.17.0.2" || got.Gateway != "172.17.0.1" {
+			t.Errorf("connected network = %+v", got)
+		}
+		if got := detached.Networks[0]; got.IPAddress != "" || got.Gateway != "" {
+			t.Errorf("detached network = %+v, want empty addresses", got)
+		}
+
+		wantPort := PortMapping{HostPort: 8080, ContainerPort: 80, Protocol: "tcp"}
+		if len(connected.Ports) != 1 || connected.Ports[0] != wantPort {
+			t.Errorf("connected ports = %+v, want [%+v]", connected.Ports, wantPort)
+		}
+	})
 }
 
 func TestContainerServiceRun_SendsPorts(t *testing.T) {
@@ -159,28 +207,32 @@ func TestContainerServiceRun_RejectsInvalidPort(t *testing.T) {
 func TestImageServiceList(t *testing.T) {
 	t.Parallel()
 
-	cli := newTestEngineClient(t, fakeEngine(t, map[string]any{
-		"/system/df": map[string]any{
-			"Images": []map[string]any{{"Id": "img", "Containers": 3}},
-		},
-		"/images/img/json": map[string]any{
-			"Id":       "img",
-			"RepoTags": []string{"nginx:latest"},
-			"Created":  testCreated,
-			"Size":     42,
-		},
-	}))
+	forEachDiskUsageVersion(t, func(t *testing.T, version string) {
+		t.Helper()
 
-	images, err := (&imageService{cli: cli}).List(context.Background())
-	if err != nil {
-		t.Fatalf("List() error = %v", err)
-	}
-	if len(images) != 1 {
-		t.Fatalf("List() returned %d images, want 1", len(images))
-	}
-	if got := images[0]; got.Name() != "nginx:latest" || got.Containers != 3 || got.Size != 42 {
-		t.Errorf("unexpected image: %+v", got)
-	}
+		cli := newTestEngineClientWithVersion(t, version, fakeEngine(t, map[string]any{
+			"/system/df": diskUsage{
+				images: []map[string]any{{"Id": "img", "Containers": 3}},
+			}.response(version),
+			"/images/img/json": map[string]any{
+				"Id":       "img",
+				"RepoTags": []string{"nginx:latest"},
+				"Created":  testCreated,
+				"Size":     42,
+			},
+		}))
+
+		images, err := (&imageService{cli: cli}).List(context.Background())
+		if err != nil {
+			t.Fatalf("List() error = %v", err)
+		}
+		if len(images) != 1 {
+			t.Fatalf("List() returned %d images, want 1", len(images))
+		}
+		if got := images[0]; got.Name() != "nginx:latest" || got.Containers != 3 || got.Size != 42 {
+			t.Errorf("unexpected image: %+v", got)
+		}
+	})
 }
 
 func TestImageServicePull_SendsPlatform(t *testing.T) {
@@ -208,26 +260,30 @@ func TestImageServicePull_SendsPlatform(t *testing.T) {
 func TestVolumeServiceList(t *testing.T) {
 	t.Parallel()
 
-	cli := newTestEngineClient(t, fakeEngine(t, map[string]any{
-		"/system/df": map[string]any{
-			"Volumes": []map[string]any{{
-				"Name":       "data",
-				"Driver":     "local",
-				"Mountpoint": "/data",
-				"UsageData":  map[string]any{"Size": 10, "RefCount": 2},
-			}},
-		},
-	}))
+	forEachDiskUsageVersion(t, func(t *testing.T, version string) {
+		t.Helper()
 
-	volumes, err := (&volumeService{cli: cli}).List(context.Background())
-	if err != nil {
-		t.Fatalf("List() error = %v", err)
-	}
+		cli := newTestEngineClientWithVersion(t, version, fakeEngine(t, map[string]any{
+			"/system/df": diskUsage{
+				volumes: []map[string]any{{
+					"Name":       "data",
+					"Driver":     "local",
+					"Mountpoint": "/data",
+					"UsageData":  map[string]any{"Size": 10, "RefCount": 2},
+				}},
+			}.response(version),
+		}))
 
-	want := Volume{Name: "data", Driver: "local", MountPath: "/data", Size: 10, UsedCount: 2}
-	if len(volumes) != 1 || volumes[0] != want {
-		t.Errorf("List() = %+v, want [%+v]", volumes, want)
-	}
+		volumes, err := (&volumeService{cli: cli}).List(context.Background())
+		if err != nil {
+			t.Fatalf("List() error = %v", err)
+		}
+
+		want := Volume{Name: "data", Driver: "local", MountPath: "/data", Size: 10, UsedCount: 2}
+		if len(volumes) != 1 || volumes[0] != want {
+			t.Errorf("List() = %+v, want [%+v]", volumes, want)
+		}
+	})
 }
 
 func TestNetworkServiceList(t *testing.T) {
@@ -288,29 +344,57 @@ func TestNetworkServiceList(t *testing.T) {
 func TestDockerClientInfo(t *testing.T) {
 	t.Parallel()
 
-	cli := newTestEngineClient(t, fakeEngine(t, map[string]any{
-		"/info": map[string]any{"ServerVersion": "29.0.0", "NCPU": 4},
-		"/system/df": map[string]any{
-			"LayersSize": 100,
-			"Images":     []map[string]any{{"Id": "img", "Size": 70}, {"Id": "img2", "Size": 50}},
-			"Containers": []map[string]any{{"Id": "c1", "SizeRw": 1, "SizeRootFs": 30}},
-			"Volumes": []map[string]any{
-				{"Name": "data", "UsageData": map[string]any{"Size": 10, "RefCount": 1}},
-				{"Name": "unknown"},
-			},
-		},
-	}))
+	forEachDiskUsageVersion(t, func(t *testing.T, version string) {
+		t.Helper()
 
-	info, err := (&dockerClient{cli: cli}).Info(context.Background())
-	if err != nil {
-		t.Fatalf("Info() error = %v", err)
-	}
+		cli := newTestEngineClientWithVersion(t, version, fakeEngine(t, map[string]any{
+			"/info": map[string]any{"ServerVersion": "29.0.0", "NCPU": 4},
+			"/system/df": diskUsage{
+				layersSize: 100,
+				images:     []map[string]any{{"Id": "img", "Size": 70}, {"Id": "img2", "Size": 50}},
+				containers: []map[string]any{{"Id": "c1", "SizeRw": 1, "SizeRootFs": 30}},
+				volumes: []map[string]any{
+					{"Name": "data", "UsageData": map[string]any{"Size": 10, "RefCount": 1}},
+					{"Name": "unknown"},
+				},
+			}.response(version),
+		}))
 
-	want := DiskUsage{LayerSize: 100, ImagesSize: 120, VolumesSize: 10, ContainersSize: 30}
-	if info.DiskUsage != want {
-		t.Errorf("DiskUsage = %+v, want %+v", info.DiskUsage, want)
+		info, err := (&dockerClient{cli: cli}).Info(context.Background())
+		if err != nil {
+			t.Fatalf("Info() error = %v", err)
+		}
+
+		want := DiskUsage{LayerSize: 100, ImagesSize: 120, VolumesSize: 10, ContainersSize: 30}
+		if info.DiskUsage != want {
+			t.Errorf("DiskUsage = %+v, want %+v", info.DiskUsage, want)
+		}
+		if info.DockerVersion != "29.0.0" || info.CPUs != 4 {
+			t.Errorf("unexpected info: %+v", info)
+		}
+	})
+}
+
+func TestContainerServiceExec_SendsConsoleSizeAsHeightWidth(t *testing.T) {
+	t.Parallel()
+
+	var got struct {
+		ConsoleSize [2]uint `json:"ConsoleSize"`
 	}
-	if info.DockerVersion != "29.0.0" || info.CPUs != 4 {
-		t.Errorf("unexpected info: %+v", info)
+	cli := newTestEngineClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/exec") {
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+				t.Errorf("failed to decode exec request: %v", err)
+			}
+		}
+		// Stop before attaching, which needs a hijacked connection.
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+
+	if _, err := (&containerService{cli: cli}).Exec(context.Background(), "id", 120, 40); err == nil {
+		t.Fatal("Exec() error = nil, want the fake engine error")
+	}
+	if want := [2]uint{40, 120}; got.ConsoleSize != want {
+		t.Errorf("ConsoleSize = %v, want [height width] %v", got.ConsoleSize, want)
 	}
 }
