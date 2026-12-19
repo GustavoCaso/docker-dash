@@ -13,7 +13,7 @@ import (
 	clicontext "github.com/docker/cli/cli/context"
 	"github.com/docker/cli/cli/context/docker"
 	"github.com/docker/cli/cli/context/store"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 
 	"github.com/GustavoCaso/docker-dash/internal/config"
 )
@@ -209,7 +209,7 @@ func TestConnectionOpts_ComposeHost(t *testing.T) {
 	}
 }
 
-func TestEndpointOpts_Connects(t *testing.T) {
+func TestEndpointClientOpts_Connects(t *testing.T) {
 	t.Parallel()
 
 	ping := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -262,17 +262,17 @@ func TestEndpointOpts_Connects(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			opts, err := endpointOpts(tc.endpoint)
+			opts, err := tc.endpoint.ClientOpts()
 			if err != nil {
-				t.Fatalf("endpointOpts() error = %v", err)
+				t.Fatalf("ClientOpts() error = %v", err)
 			}
-			cli, err := client.NewClientWithOpts(opts...)
+			cli, err := client.New(opts...)
 			if err != nil {
-				t.Fatalf("NewClientWithOpts() error = %v", err)
+				t.Fatalf("New() error = %v", err)
 			}
 			t.Cleanup(func() { _ = cli.Close() })
 
-			if _, err = cli.Ping(t.Context()); (err != nil) != tc.wantErr {
+			if _, err = cli.Ping(t.Context(), client.PingOptions{}); (err != nil) != tc.wantErr {
 				t.Fatalf("Ping() error = %v, wantErr %v", err, tc.wantErr)
 			}
 		})

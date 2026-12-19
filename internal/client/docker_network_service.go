@@ -3,11 +3,10 @@ package client
 import (
 	"context"
 	"log"
+	"net/netip"
 	"sync"
 
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -18,10 +17,11 @@ type networkService struct {
 
 func (s *networkService) List(ctx context.Context) ([]Network, error) {
 	log.Printf("[docker] NetworkList")
-	networks, err := s.cli.NetworkList(ctx, network.ListOptions{})
+	listResult, err := s.cli.NetworkList(ctx, client.NetworkListOptions{})
 	if err != nil {
 		return nil, err
 	}
+	networks := listResult.Items
 
 	result := make([]Network, len(networks))
 	resultMap := sync.Map{}
@@ -31,24 +31,25 @@ func (s *networkService) List(ctx context.Context) ([]Network, error) {
 	for i, n := range networks {
 		idx := i
 		group.Go(func() error {
-			inspectResponse, inspectErr := s.cli.NetworkInspect(groupCtx, n.ID, network.InspectOptions{})
+			inspectResult, inspectErr := s.cli.NetworkInspect(groupCtx, n.ID, client.NetworkInspectOptions{})
 			if inspectErr != nil {
 				return inspectErr
 			}
+			inspectResponse := inspectResult.Network
 
 			subnet := ""
 			gateway := ""
 			if len(inspectResponse.IPAM.Config) > 0 {
-				subnet = inspectResponse.IPAM.Config[0].Subnet
-				gateway = inspectResponse.IPAM.Config[0].Gateway
+				subnet = prefixString(inspectResponse.IPAM.Config[0].Subnet)
+				gateway = addrString(inspectResponse.IPAM.Config[0].Gateway)
 			}
 			connected := make([]NetworkContainer, 0, len(inspectResponse.Containers))
 			for _, c := range inspectResponse.Containers {
 				connected = append(connected, NetworkContainer{
 					Name:        c.Name,
-					IPv4Address: c.IPv4Address,
-					IPv6Address: c.IPv6Address,
-					MacAddress:  c.MacAddress,
+					IPv4Address: prefixString(c.IPv4Address),
+					IPv6Address: prefixString(c.IPv6Address),
+					MacAddress:  c.MacAddress.String(),
 				})
 			}
 			resultMap.Store(idx, Network{
@@ -83,17 +84,26 @@ func (s *networkService) List(ctx context.Context) ([]Network, error) {
 
 func (s *networkService) Remove(ctx context.Context, id string) error {
 	log.Printf("[docker] NetworkRemove: id=%q", id)
-	err := s.cli.NetworkRemove(ctx, id)
+	_, err := s.cli.NetworkRemove(ctx, id, client.NetworkRemoveOptions{})
 	log.Printf("[docker] NetworkRemove: done err=%v", err)
 	return err
 }
 
 func (s *networkService) Prune(ctx context.Context, _ PruneOptions) (PruneReport, error) {
 	log.Printf("[docker] NetworksPrune")
-	r, err := s.cli.NetworksPrune(ctx, filters.Args{})
+	result, err := s.cli.NetworkPrune(ctx, client.NetworkPruneOptions{})
 	if err != nil {
 		return PruneReport{}, err
 	}
+	r := result.Report
 	log.Printf("[docker] NetworksPrune: deleted=%d", len(r.NetworksDeleted))
 	return PruneReport{ItemsDeleted: len(r.NetworksDeleted), SpaceReclaimed: 0}, nil
+}
+
+// prefixString formats prefix, returning "" instead of "invalid Prefix" when it is unset.
+func prefixString(prefix netip.Prefix) string {
+	if !prefix.IsValid() {
+		return ""
+	}
+	return prefix.String()
 }
