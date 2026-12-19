@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/charmbracelet/x/exp/teatest/v2"
+	zone "github.com/lrstanley/bubblezone/v2"
 
 	"github.com/GustavoCaso/docker-dash/internal/client"
 	"github.com/GustavoCaso/docker-dash/internal/config"
@@ -21,26 +22,32 @@ import (
 
 // Images.
 func TestImageListRendersItems(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	waitForString(t, tm, "nginx")
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestImageListLayersVisible(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	waitForString(t, tm, "No layer information available")
 	// We fetch the layers of the second image
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyDown})
 	waitForString(t, tm, "ADD file:eb15dbd6")
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestImagePruneCommand(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	waitForString(t, tm, "<none>:<none>") // dangling image
 	tm.Send(tea.KeyPressMsg{Code: 'P', Text: "P"})
@@ -52,17 +59,19 @@ func TestImagePruneCommand(t *testing.T) {
 		return !strings.Contains(s, "<none>:<none>")
 	})
 	waitForString(t, tm, "nginx") // used images remain
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestImageUpdateInterval(t *testing.T) {
+	zoneManager := zone.New()
+	defer zoneManager.Close()
 	m := New(context.Background(), "test", &config.Config{
 		UpdateCheck: config.UpdateCheckConfig{
 			Enabled:  true,
 			Interval: "1s",
 		},
-	}, client.NewMockClient())
+	}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	waitForString(t, tm, "nginx:latest") // image with update
 	waitFor(t, tm, func(b []byte) bool {
@@ -72,13 +81,15 @@ func TestImageUpdateInterval(t *testing.T) {
 	time.Sleep(1 * time.Second)
 
 	waitForString(t, tm, "⬆")
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 // Containers.
 func TestContainerListLogsPanel(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	waitForString(t, tm, "Images")
 	// Navigate header right to switch to Containers view (default is Images)
@@ -93,12 +104,14 @@ func TestContainerListLogsPanel(t *testing.T) {
 
 	waitForString(t, tm, "Starting application")
 
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestExecPanel(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 
 	// Wait for initial render
@@ -120,15 +133,35 @@ func TestExecPanel(t *testing.T) {
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyRight, Mod: tea.ModShift})
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyRight, Mod: tea.ModShift})
 
-	// Wait for the exec input prompt to appear
-	waitForString(t, tm, "$")
+	// Wait for the mock shell prompt and the status bar hint on how to leave
+	// the terminal. Checked together: each wait consumes the output stream.
+	waitFor(t, tm, func(b []byte) bool {
+		out := string(b)
+		return strings.Contains(out, "$ ") && strings.Contains(out, "exit terminal")
+	})
 
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	// While the terminal captures input, keys go to the shell.
+	for _, r := range "qx" {
+		tm.Send(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
+	waitForString(t, tm, "mock output for: qx")
+
+	// ctrl+c is the quit binding, but inside the terminal it must reach the
+	// shell instead (the mock shell echoes it as ^C) and the app keeps running.
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	waitForString(t, tm, "^C")
+
+	// Release the terminal, then quit works again.
+	tm.Send(tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestContainerListDetailsVisible(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	// Wait for initial render
 	waitForString(t, tm, "Images")
@@ -137,12 +170,14 @@ func TestContainerListDetailsVisible(t *testing.T) {
 	// Select a container - details panel is always shown (it's the default panel)
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyDown})
 	waitForString(t, tm, "Container:")
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestContainerListStatsShowsLabels(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	waitForString(t, tm, "Images")
 
@@ -159,12 +194,14 @@ func TestContainerListStatsShowsLabels(t *testing.T) {
 		s := string(b)
 		return strings.Contains(s, "NET") && strings.Contains(s, "I/O")
 	}, teatest.WithCheckInterval(time.Millisecond*100), teatest.WithDuration(time.Second*3))
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestSwitchingSectionResetActiveView(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	waitForString(t, tm, "Images")
 	// Switch section and back
@@ -174,12 +211,14 @@ func TestSwitchingSectionResetActiveView(t *testing.T) {
 	waitFor(t, tm, func(b []byte) bool {
 		return !strings.Contains(string(b), "old-container")
 	})
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestContainerListPrune(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	waitForString(t, tm, "Images")
 
@@ -195,12 +234,14 @@ func TestContainerListPrune(t *testing.T) {
 		return !strings.Contains(s, "old-container")
 	})
 	waitForString(t, tm, "nginx-proxy") // running containers remain
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestContainerListRestartConfirmationModal(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	waitForString(t, tm, "Images")
 
@@ -217,12 +258,14 @@ func TestContainerListRestartConfirmationModal(t *testing.T) {
 	tm.Send(tea.KeyPressMsg{Code: 'n', Text: "n"})
 	waitForString(t, tm, "nginx-proxy")
 
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestContainerFilesPanelShowsEntries(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	waitForString(t, tm, "Images")
 
@@ -241,13 +284,15 @@ func TestContainerFilesPanelShowsEntries(t *testing.T) {
 		return strings.Contains(s, "etc") && strings.Contains(s, "nginx.conf")
 	})
 
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 // Volumes.
 func TestVolumesView(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 
 	// Wait for initial render
@@ -262,13 +307,15 @@ func TestVolumesView(t *testing.T) {
 	waitForString(t, tm, "postgres_data")
 
 	// Quit
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 // Networks.
 func TestSwitchingSectionSetNetworksActiveView(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	waitForString(t, tm, "Images")
 	// Navigate to Networks view (Images -> Containers -> Volumes -> Networks)
@@ -279,12 +326,14 @@ func TestSwitchingSectionSetNetworksActiveView(t *testing.T) {
 		s := string(b)
 		return strings.Contains(s, "bridge") && strings.Contains(s, "abc123def456")
 	})
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestNetworkListDelete(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	waitForString(t, tm, "Images")
 	// Navigate to Networks view (Images -> Containers -> Volumes -> Networks)
@@ -301,13 +350,15 @@ func TestNetworkListDelete(t *testing.T) {
 	})
 	tm.Send(tea.KeyPressMsg{Code: 'y', Text: "y"}) // confirm delete command
 	time.Sleep(500 * time.Millisecond)
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 // Volumes.
 func TestVolumeListDelete(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	waitForString(t, tm, "Images")
 
@@ -331,12 +382,14 @@ func TestVolumeListDelete(t *testing.T) {
 	tm.Send(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	waitForString(t, tm, "deleted")
 
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestVolumePruneCommand(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	waitForString(t, tm, "Images")
 
@@ -354,13 +407,15 @@ func TestVolumePruneCommand(t *testing.T) {
 	})
 	waitForString(t, tm, "postgres_data") // in-use volumes remain
 
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 // Compose.
 func TestComposeSectionVisible(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 	waitForString(t, tm, "Images")
 
@@ -372,40 +427,46 @@ func TestComposeSectionVisible(t *testing.T) {
 
 	waitForString(t, tm, "web-app")
 
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestAutoRefreshInvalidInterval(t *testing.T) {
+	zoneManager := zone.New()
+	defer zoneManager.Close()
 	cfg := &config.Config{
 		Refresh: config.RefreshConfig{Interval: "not-a-duration"},
 	}
-	m := New(context.Background(), "test", cfg, client.NewMockClient())
+	m := New(context.Background(), "test", cfg, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 
 	// Invalid interval should surface as an error banner
 	waitForString(t, tm, "Invalid refresh interval")
 
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestAutoRefreshValidInterval(t *testing.T) {
+	zoneManager := zone.New()
+	defer zoneManager.Close()
 	cfg := &config.Config{
 		Refresh: config.RefreshConfig{Interval: "500ms"},
 	}
-	m := New(context.Background(), "test", cfg, client.NewMockClient())
+	m := New(context.Background(), "test", cfg, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 
 	// UI should still render normally with a valid interval configured
 	waitForString(t, tm, "Images")
 
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestConfirmationModalAppearsOnDelete(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 
 	// Default view is Images — wait for it
@@ -423,12 +484,14 @@ func TestConfirmationModalAppearsOnDelete(t *testing.T) {
 
 	// Dismiss the modal before quitting — 'q' is swallowed by the modal.
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyEscape})
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestConfirmationModalDismissedOnN(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 
 	waitForString(t, tm, "nginx")
@@ -441,12 +504,14 @@ func TestConfirmationModalDismissedOnN(t *testing.T) {
 	tm.Send(tea.KeyPressMsg{Code: 'n', Text: "n"})
 	waitForString(t, tm, "nginx")
 
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestConfirmationModalDismissedOnEsc(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 
 	waitForString(t, tm, "nginx")
@@ -459,12 +524,14 @@ func TestConfirmationModalDismissedOnEsc(t *testing.T) {
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyEscape})
 	waitForString(t, tm, "nginx")
 
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestConfirmationModalConfirmDeletesImage(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 
 	waitForString(t, tm, "nginx")
@@ -477,12 +544,14 @@ func TestConfirmationModalConfirmDeletesImage(t *testing.T) {
 	tm.Send(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	waitForString(t, tm, "deleted")
 
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestContextualKeyBindingsBeforeViewRender(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 
 	// Send AddContextualKeyBindingsMsg before activeKeys is set — must not panic.
 	m.Update(message.AddContextualKeyBindingsMsg{
@@ -494,7 +563,9 @@ func TestContextualKeyBindingsBeforeViewRender(t *testing.T) {
 }
 
 func TestSpinnerOverlayFollowsShowAndCancelMessages(t *testing.T) {
-	appModel, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient()).(*model)
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	appModel, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager).(*model)
 	if !ok {
 		t.Fatal("New should return *model")
 	}
@@ -520,7 +591,9 @@ func TestSpinnerOverlayFollowsShowAndCancelMessages(t *testing.T) {
 }
 
 func TestSpinnerOverlayHidesWhenActiveSectionHasNoSpinner(t *testing.T) {
-	appModel, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient()).(*model)
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	appModel, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager).(*model)
 	if !ok {
 		t.Fatal("New should return *model")
 	}
@@ -548,7 +621,9 @@ func TestSpinnerOverlayHidesWhenActiveSectionHasNoSpinner(t *testing.T) {
 }
 
 func TestSpinnerOverlayIgnoresNestedActiveSpinner(t *testing.T) {
-	appModel, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient()).(*model)
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	appModel, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager).(*model)
 	if !ok {
 		t.Fatal("New should return *model")
 	}
@@ -570,7 +645,9 @@ func TestSpinnerOverlayIgnoresNestedActiveSpinner(t *testing.T) {
 }
 
 func TestSpinnerOverlayShowsNestedSpinnerForActivePanel(t *testing.T) {
-	appModel, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient()).(*model)
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	appModel, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager).(*model)
 	if !ok {
 		t.Fatal("New should return *model")
 	}
@@ -597,7 +674,9 @@ func TestSpinnerOverlayShowsNestedSpinnerForActivePanel(t *testing.T) {
 }
 
 func TestFilterModeBlocksGlobalShortcuts(t *testing.T) {
-	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient())
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(300, 100))
 
 	// Default view is Images — wait for it
@@ -617,12 +696,14 @@ func TestFilterModeBlocksGlobalShortcuts(t *testing.T) {
 
 	// Exit filter mode with Esc, then quit normally.
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyEscape})
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl, Text: "ctrl+c"})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
 func TestContextualKeyBindingsProcessedDuringFilterMode(t *testing.T) {
-	appModel, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient()).(*model)
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	appModel, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager).(*model)
 	if !ok {
 		t.Fatal("New should return *model")
 	}
@@ -674,7 +755,9 @@ func TestContextualKeyBindingsProcessedDuringFilterMode(t *testing.T) {
 }
 
 func TestArrowKeysStayInContainersWhenLogsPanelFocused(t *testing.T) {
-	appModel, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient()).(*model)
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	appModel, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager).(*model)
 	if !ok {
 		t.Fatal("New should return *model")
 	}
@@ -726,8 +809,10 @@ func collectStaggerMsgs(cmd tea.Cmd) []staggeredRefreshMsg {
 }
 
 func newStaggerTestModel(t *testing.T) *model {
+	zoneManager := zone.New()
+	defer zoneManager.Close()
 	t.Helper()
-	appModel, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient()).(*model)
+	appModel, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager).(*model)
 	if !ok {
 		t.Fatal("New should return *model")
 	}
@@ -843,4 +928,32 @@ func waitFor(t *testing.T, tm *teatest.TestModel, f func(b []byte) bool) {
 		teatest.WithCheckInterval(time.Millisecond*100),
 		teatest.WithDuration(time.Second*10),
 	)
+}
+
+func TestHeaderClickSwitchesSection(t *testing.T) {
+	zoneManager := zone.New()
+	defer zoneManager.Close()
+	m, ok := New(context.Background(), "test", &config.Config{}, client.NewMockClient(), zoneManager).(*model)
+	if !ok {
+		t.Fatal("New should return *model")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 300, Height: 100})
+	m.View()
+
+	// Zone positions are recorded asynchronously after Scan.
+	deadline := time.Now().Add(time.Second)
+	composeZone := zoneManager.Get("compose")
+	for composeZone.IsZero() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		composeZone = zoneManager.Get("compose")
+	}
+	if composeZone.IsZero() {
+		t.Fatal("compose header zone was never recorded")
+	}
+
+	m.Update(tea.MouseClickMsg{X: composeZone.StartX, Y: composeZone.StartY, Button: tea.MouseLeft})
+
+	if m.header.ActiveView() != header.ViewCompose {
+		t.Errorf("clicking the compose tab should activate it, got %v", m.header.ActiveView())
+	}
 }

@@ -41,6 +41,11 @@ type KeyMap struct {
 	PanelNext key.Binding
 	PanelPrev key.Binding
 
+	// ReleaseInput closes a panel that captures all keyboard input (e.g. the
+	// exec terminal), switches back to the details panel and returns focus to
+	// the list.
+	ReleaseInput key.Binding
+
 	LogScrollLeft  key.Binding
 	LogScrollRight key.Binding
 
@@ -69,7 +74,7 @@ var panelNavigation = key.NewBinding(
 )
 
 func (k *KeyMap) navigationKeys() []key.Binding {
-	return []key.Binding{navigation, focus, panelNavigation, k.Filter}
+	return []key.Binding{navigation, focus, panelNavigation, k.Filter, k.Quit}
 }
 
 var Keys = &KeyMap{
@@ -220,6 +225,10 @@ var Keys = &KeyMap{
 	Quit: key.NewBinding(
 		key.WithKeys("q", "ctrl+c"),
 		key.WithHelp("q", "quit"),
+	),
+	ReleaseInput: key.NewBinding(
+		key.WithKeys("ctrl+]"),
+		key.WithHelp("ctrl+]", "exit terminal"),
 	),
 }
 

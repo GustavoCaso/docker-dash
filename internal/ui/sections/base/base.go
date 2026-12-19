@@ -6,6 +6,7 @@ package base
 import (
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/key"
@@ -13,7 +14,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
+	"github.com/charmbracelet/x/ansi"
 
+	"github.com/GustavoCaso/docker-dash/internal/ui/helper"
 	"github.com/GustavoCaso/docker-dash/internal/ui/keys"
 	"github.com/GustavoCaso/docker-dash/internal/ui/message"
 	"github.com/GustavoCaso/docker-dash/internal/ui/sections"
@@ -38,6 +41,7 @@ type Section struct {
 	name sections.SectionName
 
 	List           list.Model
+	delegate       list.DefaultDelegate
 	isFilter       bool
 	focus          focusTarget
 	width          int
@@ -82,7 +86,8 @@ func New(
 	name sections.SectionName,
 	panels []sections.Panel,
 ) *Section {
-	l := list.New([]list.Item{}, list.NewDefaultDelegate(), 0, 0)
+	delegate := list.NewDefaultDelegate()
+	l := list.New([]list.Item{}, delegate, 0, 0)
 	l.SetShowTitle(false)
 	l.SetShowHelp(false)
 	l.SetShowStatusBar(true)
@@ -90,6 +95,7 @@ func New(
 	return &Section{
 		name:           name,
 		List:           l,
+		delegate:       delegate,
 		panels:         panels,
 		activePanelIdx: 0,
 		focus:          focusList,
@@ -128,6 +134,7 @@ func (b *Section) View() string {
 // Reset resets internal state to the initial condition.
 func (b *Section) Reset() tea.Cmd {
 	b.isFilter = false
+	b.List.ResetFilter()
 	b.focus = focusList
 	if len(b.panels) > 0 {
 		cmd := b.ActivePanel().Close()
@@ -153,6 +160,14 @@ func (b *Section) Update(msg tea.Msg) tea.Cmd {
 
 	if handled, filterCmds := b.handleFilterKey(msg); handled {
 		return tea.Batch(filterCmds...)
+	}
+
+	if handled, captureCmd := b.handleCapturedInput(msg); handled {
+		return captureCmd
+	}
+
+	if mouseMsg, ok := msg.(tea.MouseMsg); ok {
+		return b.handleMouse(mouseMsg)
 	}
 
 	//nolint:nestif // The complexity is acceptable because Update function
@@ -232,12 +247,14 @@ func (b *Section) Update(msg tea.Msg) tea.Cmd {
 				currentPanel := b.ActivePanel()
 				var listCmd tea.Cmd
 				b.List, listCmd = b.List.Update(keyMsg)
-				return tea.Batch(listCmd, currentPanel.Close(), b.clearActivePanel())
+				return tea.Batch(listCmd, tea.Sequence(currentPanel.Close(), b.clearActivePanel()))
 			}
 			var listCmd tea.Cmd
 			b.List, listCmd = b.List.Update(keyMsg)
 			return listCmd
-		case key.Matches(keyMsg, keys.Keys.Filter):
+		// Filtering only applies to the list; while a panel is focused the key
+		// falls through to the panel instead of toggling the list filter.
+		case key.Matches(keyMsg, keys.Keys.Filter) && b.focus == focusList:
 			return tea.Batch(b.toggleFilter(keyMsg)...)
 		}
 	}
@@ -320,12 +337,14 @@ func (b *Section) UpdateActivePanel() tea.Cmd {
 	return b.ActivePanel().Init(listItem)
 }
 
-// clearActivePanel set the active panel index to 0 and initialize it.
-// Returns nil when no item is selected or there are no panels.
+// clearActivePanel sets the active panel index to 0 and initializes it.
+// Returns nil (after resetting the index) when no item is selected, or when
+// there are no panels.
 func (b *Section) clearActivePanel() tea.Cmd {
 	if len(b.panels) == 0 {
 		return nil
 	}
+	b.activePanelIdx = 0
 	selected := b.List.SelectedItem()
 	if selected == nil {
 		return nil
@@ -334,7 +353,6 @@ func (b *Section) clearActivePanel() tea.Cmd {
 	if !ok {
 		return nil
 	}
-	b.activePanelIdx = 0
 	return b.ActivePanel().Init(listItem)
 }
 
@@ -344,6 +362,178 @@ func (b *Section) IsFilter() bool {
 
 func (b *Section) IsPanelFocused() bool {
 	return len(b.panels) > 0 && b.focus == focusPanel
+}
+
+// CapturesInput reports whether the focused panel captures all keyboard input.
+func (b *Section) CapturesInput() bool {
+	if !b.IsPanelFocused() {
+		return false
+	}
+	capturer, ok := b.ActivePanel().(sections.InputCapturer)
+	return ok && capturer.CapturesInput()
+}
+
+// handleCapturedInput routes key presses and pastes while the focused panel
+// captures input. ReleaseInput closes the panel, switches back to the first
+// (details) panel and returns focus to the list; everything else goes
+// straight to the panel. Pastes are dropped when no panel is capturing so they
+// do not leak into an unfocused terminal.
+// Returns (true, cmd) when the message was consumed.
+func (b *Section) handleCapturedInput(msg tea.Msg) (bool, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		if !b.CapturesInput() {
+			return false, nil
+		}
+		if key.Matches(msg, keys.Keys.ReleaseInput) {
+			log.Printf("[%s] releasing captured input", b.name)
+			b.focus = focusList
+			// Close the capturing panel and go back to the first (details)
+			// panel so it is obvious the terminal is no longer active.
+			currentPanel := b.ActivePanel()
+			return true, tea.Sequence(currentPanel.Close(), b.clearActivePanel())
+		}
+		return true, b.ActivePanel().Update(msg)
+	case tea.PasteMsg:
+		if !b.CapturesInput() {
+			return true, nil
+		}
+		return true, b.ActivePanel().Update(msg)
+	}
+	return false, nil
+}
+
+// handleMouse routes a mouse event, whose coordinates are relative to the
+// section origin, to whatever sits under the pointer: wheel events and left
+// clicks over the list move its selection, left clicks on a panel tab switch
+// to that panel,
+// and events over the detail panel are forwarded to the active panel
+// translated to the panel's own origin.
+func (b *Section) handleMouse(msg tea.MouseMsg) tea.Cmd {
+	if len(b.panels) == 0 || msg.Mouse().X < b.listOuterWidth {
+		return b.handleListMouse(msg)
+	}
+
+	menuHeight := lipgloss.Height(b.detailsMenu())
+	if msg.Mouse().Y < menuHeight {
+		click, isClick := msg.(tea.MouseClickMsg)
+		if !isClick || click.Button != tea.MouseLeft {
+			return nil
+		}
+		return b.selectPanel(b.panelTabAt(click.X - b.listOuterWidth))
+	}
+
+	panelMsg, ok := helper.OffsetMouseMsg(msg, b.listOuterWidth, menuHeight)
+	if !ok {
+		return nil
+	}
+	return b.ActivePanel().Update(panelMsg)
+}
+
+// scrollList moves the list selection one item per wheel step. Like keyboard
+// navigation, a selection change resets the detail panel to the first panel
+// for the new item.
+func (b *Section) scrollList(msg tea.MouseWheelMsg) tea.Cmd {
+	prevIdx := b.List.Index()
+	switch msg.Button { //nolint:exhaustive // only vertical wheel buttons scroll; default ignores the rest
+	case tea.MouseWheelUp:
+		b.List.CursorUp()
+	case tea.MouseWheelDown:
+		b.List.CursorDown()
+	default:
+		return nil
+	}
+
+	return b.reloadPanelIfMoved(prevIdx)
+}
+
+// handleListMouse handles a mouse event over the list: the wheel scrolls the
+// selection and a left click selects the item under the pointer.
+func (b *Section) handleListMouse(msg tea.MouseMsg) tea.Cmd {
+	switch msg := msg.(type) {
+	case tea.MouseWheelMsg:
+		return b.scrollList(msg)
+	case tea.MouseClickMsg:
+		if msg.Button != tea.MouseLeft {
+			return nil
+		}
+		idx := b.listItemAt(msg.Y)
+		if idx < 0 {
+			return nil
+		}
+		b.focus = focusList
+		prevIdx := b.List.Index()
+		b.List.Select(idx)
+		return b.reloadPanelIfMoved(prevIdx)
+	}
+	return nil
+}
+
+// reloadPanelIfMoved mirrors keyboard navigation: when the selection is no
+// longer prevIdx, it closes the active panel and opens the first panel for
+// the newly selected item.
+func (b *Section) reloadPanelIfMoved(prevIdx int) tea.Cmd {
+	if len(b.panels) == 0 || b.List.Index() == prevIdx {
+		return nil
+	}
+	currentPanel := b.ActivePanel()
+	return tea.Sequence(currentPanel.Close(), b.clearActivePanel())
+}
+
+// listItemAt returns the index, into the list's visible items, of the item
+// drawn at row y of the section, or -1 when y falls on the list chrome, the
+// gap between items or the empty space below the last item.
+func (b *Section) listItemAt(y int) int {
+	items := b.List.VisibleItems()
+	if len(items) == 0 {
+		return -1
+	}
+	start, end := b.List.Paginator.GetSliceBounds(len(items))
+	top := b.listItemsTop(start, items[start])
+	if top < 0 {
+		return -1
+	}
+
+	row := y - theme.ListStyle.GetBorderTopSize() - theme.ListStyle.GetPaddingTop() - top
+	stride := b.delegate.Height() + b.delegate.Spacing()
+	if row < 0 || row%stride >= b.delegate.Height() {
+		return -1
+	}
+	idx := start + row/stride
+	if idx >= end {
+		return -1
+	}
+	return idx
+}
+
+// listItemsTop returns the row of the list view where the item at index idx,
+// the first one on the current page, is drawn, or -1 when it cannot be found.
+// bubbles/list offers no hit-testing, so rather than recomputing the height of
+// what it draws above the items (title or filter, status bar), the item is
+// rendered with the list's own delegate and located in the view.
+func (b *Section) listItemsTop(idx int, item list.Item) int {
+	var rendered strings.Builder
+	b.delegate.Render(&rendered, b.List, idx, item)
+	want := strings.Split(rendered.String(), "\n")
+	viewLines := strings.Split(b.List.View(), "\n")
+
+	for top := 0; top+len(want) <= len(viewLines); top++ {
+		if linesMatch(viewLines[top:top+len(want)], want) {
+			return top
+		}
+	}
+	return -1
+}
+
+// linesMatch reports whether got and want hold the same text, ignoring styling
+// and the trailing padding lipgloss adds when laying out the list.
+func linesMatch(got, want []string) bool {
+	for i := range want {
+		if strings.TrimRight(ansi.Strip(got[i]), " ") != strings.TrimRight(ansi.Strip(want[i]), " ") {
+			return false
+		}
+	}
+	return true
 }
 
 func (b *Section) toggleFocus() {
@@ -382,7 +572,7 @@ func (b *Section) handleFilterKey(msg tea.Msg) (bool, []tea.Cmd) {
 			cmds = append(cmds, func() tea.Msg { return message.ClearContextualKeyBindingsMsg{} })
 			if len(b.panels) > 0 {
 				currentPanel := b.ActivePanel()
-				cmds = append(cmds, currentPanel.Close(), b.UpdateActivePanel())
+				cmds = append(cmds, b.switchPanel(currentPanel))
 			}
 		}
 	}
@@ -494,31 +684,80 @@ func (b *Section) renderList() string {
 		Render(b.List.View())
 }
 
-// DetailsMenu renders the tab bar that appears above the active detail panel.
-func (b *Section) detailsMenu() string {
+// panelTabs renders one tab per panel, highlighting the active one.
+func (b *Section) panelTabs() []string {
 	activeStyle := theme.HeaderItemStyle
 	if b.focus == focusPanel {
 		activeStyle = theme.HeaderActiveItemStyle
 	}
 
-	sep := theme.HeaderSeparatorStyle.Render("│")
-
-	sectionsMenu := make([]string, 0, len(b.panels))
+	tabs := make([]string, 0, len(b.panels))
 	for idx, p := range b.panels {
 		if idx == b.activePanelIdx {
-			sectionsMenu = append(sectionsMenu, activeStyle.
-				Render(p.Name()))
+			tabs = append(tabs, activeStyle.Render(p.Name()))
 		} else {
-			sectionsMenu = append(sectionsMenu, theme.HeaderItemStyle.Render(p.Name()))
-		}
-
-		if idx < len(b.panels)-1 {
-			sectionsMenu = append(sectionsMenu, sep)
+			tabs = append(tabs, theme.HeaderItemStyle.Render(p.Name()))
 		}
 	}
+	return tabs
+}
 
-	detailsMenu := lipgloss.JoinHorizontal(lipgloss.Top, sectionsMenu...)
+func panelTabSeparator() string {
+	return theme.HeaderSeparatorStyle.Render("│")
+}
+
+// detailsMenu renders the tab bar that appears above the active detail panel.
+func (b *Section) detailsMenu() string {
+	tabs := b.panelTabs()
+	sep := panelTabSeparator()
+
+	var menu []string
+	for idx, tab := range tabs {
+		if idx > 0 {
+			menu = append(menu, sep)
+		}
+		menu = append(menu, tab)
+	}
+
+	detailsMenu := lipgloss.JoinHorizontal(lipgloss.Top, menu...)
 	return theme.HeaderBarStyle.Width(b.panelWidth).Render(detailsMenu)
+}
+
+// panelTabAt returns the index of the panel tab at column x of the details
+// menu, or -1 when x falls on a separator or past the last tab. Widths come
+// from the same rendered tabs detailsMenu lays out, so the hit areas follow
+// any style change.
+func (b *Section) panelTabAt(x int) int {
+	x -= theme.HeaderBarStyle.GetBorderLeftSize() + theme.HeaderBarStyle.GetPaddingLeft()
+	sepWidth := lipgloss.Width(panelTabSeparator())
+
+	start := 0
+	for idx, tab := range b.panelTabs() {
+		end := start + lipgloss.Width(tab)
+		if x >= start && x < end {
+			return idx
+		}
+		start = end + sepWidth
+	}
+	return -1
+}
+
+// selectPanel focuses the detail panel and makes the panel at idx active,
+// closing the previous one and initialising the new one for the selected
+// item. Indexes outside the panel range are ignored.
+func (b *Section) selectPanel(idx int) tea.Cmd {
+	if idx < 0 || idx >= len(b.panels) {
+		return nil
+	}
+	b.focus = focusPanel
+	if idx == b.activePanelIdx {
+		return nil
+	}
+
+	currentPanel := b.ActivePanel()
+	b.activePanelIdx = idx
+	log.Printf("[%s] switching panel to: %q", b.name, b.panels[idx].Name())
+	return b.switchPanel(currentPanel)
 }
 
 // setSizeWithPanels sets dimensions for a section that shows a list alongside
@@ -549,21 +788,23 @@ func (b *Section) setSizeWithPanels(width, height int) {
 	b.ActivePanel().SetSize(b.panelWidth, b.panelHeight)
 }
 
+// switchPanel closes previous and initialises the now-active panel in order.
+// The two must not be batched: panels emit contextual key binding messages on
+// Close (clear) and Init (add), and batched commands run concurrently, so the
+// previous panel's clear could land after the new panel's add and wipe it.
+func (b *Section) switchPanel(previous sections.Panel) tea.Cmd {
+	return tea.Sequence(previous.Close(), b.UpdateActivePanel())
+}
+
 // handlePanelKeys handles PanelNext and PanelPrev key bindings, cycling through
 // b.panels.  b.name is used for log output.
 // Returns (true, cmd) when a panel key was matched, (false, nil) otherwise.
 func (b *Section) handlePanelKeys(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	switch {
 	case key.Matches(msg, keys.Keys.PanelNext):
-		currentPanel := b.ActivePanel()
-		b.activePanelIdx = (b.activePanelIdx + 1) % len(b.panels)
-		log.Printf("[%s] switching panel to: %q", b.name, b.panels[b.activePanelIdx].Name())
-		return true, tea.Batch(currentPanel.Close(), b.UpdateActivePanel())
+		return true, b.selectPanel((b.activePanelIdx + 1) % len(b.panels))
 	case key.Matches(msg, keys.Keys.PanelPrev):
-		currentPanel := b.ActivePanel()
-		b.activePanelIdx = (b.activePanelIdx - 1 + len(b.panels)) % len(b.panels)
-		log.Printf("[%s] switching panel to: %q", b.name, b.panels[b.activePanelIdx].Name())
-		return true, tea.Batch(currentPanel.Close(), b.UpdateActivePanel())
+		return true, b.selectPanel((b.activePanelIdx - 1 + len(b.panels)) % len(b.panels))
 	}
 	return false, nil
 }

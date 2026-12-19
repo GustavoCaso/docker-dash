@@ -5,7 +5,7 @@
 [![Lint](https://github.com/GustavoCaso/docker-dash/actions/workflows/go-lint.yml/badge.svg)](https://github.com/GustavoCaso/docker-dash/actions/workflows/go-lint.yml)
 [![License](https://img.shields.io/github/license/GustavoCaso/docker-dash)](./LICENSE)
 
-A keyboard-first Docker dashboard for the terminal.
+A keyboard-first Docker dashboard for the terminal, with mouse support for navigation.
 
 Manage containers, images, volumes, networks, and compose projects without leaving your shell.
 
@@ -28,6 +28,7 @@ Switching between Docker commands and a GUI breaks focus. `docker-dash` keeps th
 - Start, stop, restart, and remove containers and compose projects
 - Exec into running containers without leaving the TUI
 - Filter resources quickly and inspect image layers
+- Navigate with the mouse: click sections, panel tabs, and list items, and scroll lists and panels with the wheel
 - Clean up unused resources with prune actions
 - Check for image updates from the registry on a configurable interval and pull updates in one keystroke
 
@@ -68,6 +69,7 @@ docker-dash
 4. Filter the current list with `/`
 5. Refresh with `r` and open help with `?`
 6. Manage resources with contextual actions such as `s`, `D`, `P`, `+`, and `c`
+7. Prefer the mouse? Click a section, panel tab, or list item, and scroll with the wheel
 
 ## Great fit for
 
@@ -132,6 +134,11 @@ timestamps = false
 # "10m", "2h", "24h".
 # Empty string means show all available logs.
 since = "2h"
+
+[files]
+# How long a container's file tree (Files panel) is cached before it is walked again.
+# Examples: "30s", "1m", "5m". Set to "0s" to disable caching.
+cache_ttl = "1m"
 ```
 
 ### CLI flags
@@ -141,6 +148,7 @@ since = "2h"
 | `--config` | Path to config file (default: `~/.config/docker-dash/config.toml`) |
 | `--docker.host` | Docker daemon URL (overrides config file) |
 | `--refresh.interval` | Auto-refresh interval (overrides config file) |
+| `--files.cache_ttl` | Container file tree cache TTL, e.g. `5m` or `0s` to disable (overrides config file) |
 | `--debug` | Enable debug logging (overrides config file) |
 
 CLI flags take precedence over config values.
@@ -162,8 +170,9 @@ Press `?` in the app to see the full keymap. The most commonly used bindings are
 | `y` | Copy ID to clipboard |
 | `/` | Filter |
 | `r / ctrl+r` | Refresh current view / refresh all |
+| `ctrl+]` | Exit Container Exec panel |
 | `?` | Toggle help |
-| `q` | Quit |
+| `q`/ `ctrl+c` | Quit |
 
 When focus is on the panels the navigations keys `←→↑↓` are redirected to the panel. If you want to change sections you need to swicth the focus back to the lits using the `tab`
 
@@ -245,3 +254,4 @@ Tests use a mock Docker client, so no Docker daemon is required.
 
 - Go 1.26+
 - Docker (optional — falls back to mock data without it)
+- The `docker compose` CLI plugin for compose project actions (up, down, start, stop, restart). For `ssh://` hosts it must be installed on the remote host, where the actions run.

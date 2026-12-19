@@ -24,7 +24,7 @@ type containerSectionModel struct {
 
 func newContainerSectionModel() containerSectionModel {
 	client := client.NewMockClient()
-	section := New(context.Background(), client.Containers(), config.DefaultLogsConfig())
+	section := New(context.Background(), client.Containers(), config.DefaultLogsConfig(), config.DefaultFilesConfig())
 	section.SetSize(120, 40)
 	return containerSectionModel{section: section}
 }
@@ -71,7 +71,7 @@ func TestContainerReset(t *testing.T) {
 		t.Error("Reset() should return non-nil cmd when activePanel was set")
 	}
 
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Quit()
 	tm.WaitFinished(t, teatest.WithFinalTimeout(time.Second))
 }
 
@@ -83,7 +83,7 @@ func TestContainerListStartStop(t *testing.T) {
 		tea.KeyPressMsg{Code: 's', Text: "s"},
 	) // We stop the container with id "abc123def456" or the first container
 	time.Sleep(500 * time.Millisecond)
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Quit()
 	fm := tm.FinalModel(t, teatest.WithFinalTimeout(time.Second))
 
 	m, ok := fm.(containerSectionModel)
@@ -116,7 +116,7 @@ func TestContainerListDelete(t *testing.T) {
 	// Delete
 	tm.Send(tea.KeyPressMsg{Code: 'D', Text: "D"})
 	time.Sleep(500 * time.Millisecond)
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Quit()
 
 	fm := tm.FinalModel(t, teatest.WithFinalTimeout(time.Second))
 
@@ -136,9 +136,14 @@ func TestContainerListDelete(t *testing.T) {
 	}
 }
 
-func TestContainerListExecMouseScroll(t *testing.T) {
+func TestExecPanelCapturesInput(t *testing.T) {
 	dockerClient := client.NewMockClient()
-	section := New(context.Background(), dockerClient.Containers(), config.DefaultLogsConfig())
+	section := New(
+		context.Background(),
+		dockerClient.Containers(),
+		config.DefaultLogsConfig(),
+		config.DefaultFilesConfig(),
+	)
 	section.SetSize(120, 40)
 
 	// Set focus on panels
@@ -146,25 +151,95 @@ func TestContainerListExecMouseScroll(t *testing.T) {
 	// Navigate to exec panel (details=0, logs=1, stats=2, files=3 exec=4)
 	// Moving one to the left wraps to exec (index 4)
 	section.Update(tea.KeyPressMsg{Code: tea.KeyLeft, Mod: tea.ModShift})
-	ep := section.ActivePanel().(*execPanel)
+	ep, ok := section.ActivePanel().(*execPanel)
+	if !ok {
+		t.Fatal("active panel is not the exec panel")
+	}
 
-	// Give the viewport content tall enough to scroll
-	lines := strings.Repeat("output line\n", 50)
-	ep.viewport.SetContent(lines)
-	ep.viewport.GotoBottom()
-	beforeOffset := ep.viewport.YOffset()
+	if section.CapturesInput() {
+		t.Fatal("section must not capture input before the exec session starts")
+	}
 
-	// Send a scroll-up mouse event directly to the section
-	section.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	containers, err := dockerClient.Containers().List(t.Context())
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	session, err := dockerClient.Containers().Exec(t.Context(), containers[0].ID, 80, 24)
+	if err != nil {
+		t.Fatalf("Exec failed: %v", err)
+	}
+	ep.Update(execSessionStartedMsg{session: session})
+	t.Cleanup(func() { ep.Close() })
 
-	if ep.viewport.YOffset() >= beforeOffset {
-		t.Errorf("scroll up should decrease YOffset: before=%d after=%d", beforeOffset, ep.viewport.YOffset())
+	if !section.CapturesInput() {
+		t.Fatal("section should capture input while the exec session is live")
+	}
+
+	// 'd' is the container delete binding; it must reach the shell instead.
+	if cmd := section.Update(tea.KeyPressMsg{Code: 'd', Text: "d"}); cmd != nil {
+		if _, isConfirm := cmd().(message.ShowConfirmationMsg); isConfirm {
+			t.Fatal("delete binding fired while exec panel captures input")
+		}
+	}
+
+	section.Update(tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl})
+	if section.CapturesInput() || section.IsPanelFocused() {
+		t.Fatal("ctrl+] should release input and return focus to the list")
+	}
+	if name := section.ActivePanelName(); name != "Details" {
+		t.Fatalf("ctrl+] should switch back to the details panel, got %q", name)
+	}
+	if ep.session != nil || ep.term != nil {
+		t.Fatal("ctrl+] should close the exec session")
 	}
 }
 
+func TestExecCloseMsgIgnoresStaleSession(t *testing.T) {
+	dockerClient := client.NewMockClient()
+	section := New(
+		context.Background(),
+		dockerClient.Containers(),
+		config.DefaultLogsConfig(),
+		config.DefaultFilesConfig(),
+	)
+	section.SetSize(120, 40)
+	section.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	section.Update(tea.KeyPressMsg{Code: tea.KeyLeft, Mod: tea.ModShift})
+	ep, ok := section.ActivePanel().(*execPanel)
+	if !ok {
+		t.Fatal("active panel is not the exec panel")
+	}
+
+	live := client.NewExecSession("live", io.NopCloser(strings.NewReader("")), nopWriteCloser{}, nil)
+	ep.session = live
+
+	stale := client.NewExecSession("stale", io.NopCloser(strings.NewReader("")), nopWriteCloser{}, nil)
+	if cmd := section.Update(execCloseMsg{session: stale}); cmd != nil {
+		t.Fatal("stale execCloseMsg should be ignored")
+	}
+	if ep.session != live {
+		t.Fatal("stale execCloseMsg closed the live session")
+	}
+
+	section.Update(execCloseMsg{session: live})
+	if ep.session != nil {
+		t.Fatal("execCloseMsg for the live session should close it")
+	}
+}
+
+type nopWriteCloser struct{}
+
+func (nopWriteCloser) Write(p []byte) (int, error) { return len(p), nil }
+func (nopWriteCloser) Close() error                { return nil }
+
 func TestActivePanelClosedOnLogsSessionClose(t *testing.T) {
 	dockerClient := client.NewMockClient()
-	section := New(context.Background(), dockerClient.Containers(), config.DefaultLogsConfig())
+	section := New(
+		context.Background(),
+		dockerClient.Containers(),
+		config.DefaultLogsConfig(),
+		config.DefaultFilesConfig(),
+	)
 	section.SetSize(120, 40)
 
 	// Set focus on panels
@@ -193,7 +268,7 @@ func TestContainerPauseUnpause(t *testing.T) {
 		tea.KeyPressMsg{Code: 'p', Text: "p"},
 	) // We pause the container with id "abc123def456" or the first container
 	time.Sleep(500 * time.Millisecond)
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Quit()
 	fm := tm.FinalModel(t, teatest.WithFinalTimeout(time.Second))
 
 	m, ok := fm.(containerSectionModel)
@@ -225,7 +300,7 @@ func TestContainerKill(t *testing.T) {
 		tea.KeyPressMsg{Code: 'K', Text: "K"},
 	) // We kill the container with id "abc123def456" or the first container
 	time.Sleep(500 * time.Millisecond)
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Quit()
 	fm := tm.FinalModel(t, teatest.WithFinalTimeout(time.Second))
 	m, ok := fm.(containerSectionModel)
 	if !ok {
@@ -249,7 +324,7 @@ func TestContainerKill(t *testing.T) {
 
 func TestContainersLoadedMsgCallsUpdateItems(t *testing.T) {
 	c := client.NewMockClient()
-	section := New(context.Background(), c.Containers(), config.DefaultLogsConfig())
+	section := New(context.Background(), c.Containers(), config.DefaultLogsConfig(), config.DefaultFilesConfig())
 	section.SetSize(120, 40)
 
 	if len(section.List.Items()) != 0 {
@@ -269,7 +344,7 @@ func TestContainersLoadedMsgCallsUpdateItems(t *testing.T) {
 
 func TestContainersLoadedMsgEmptyCallsUpdateItemsReset(t *testing.T) {
 	c := client.NewMockClient()
-	section := New(context.Background(), c.Containers(), config.DefaultLogsConfig())
+	section := New(context.Background(), c.Containers(), config.DefaultLogsConfig(), config.DefaultFilesConfig())
 	section.SetSize(120, 40)
 
 	section.Update(section.RefreshCmd()())
@@ -295,7 +370,7 @@ func TestContainerRestart(t *testing.T) {
 
 	tm.Send(tea.KeyPressMsg{Code: 'R', Text: "R"})
 	time.Sleep(500 * time.Millisecond)
-	tm.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	tm.Quit()
 	fm := tm.FinalModel(t, teatest.WithFinalTimeout(time.Second))
 
 	m, ok := fm.(containerSectionModel)
@@ -320,7 +395,7 @@ func TestContainerRestart(t *testing.T) {
 
 func TestContainerDeleteConfirmationMsg(t *testing.T) {
 	c := client.NewMockClient()
-	section := New(context.Background(), c.Containers(), config.DefaultLogsConfig())
+	section := New(context.Background(), c.Containers(), config.DefaultLogsConfig(), config.DefaultFilesConfig())
 	section.SetSize(120, 40)
 	section.Update(section.RefreshCmd()())
 
@@ -343,7 +418,7 @@ func TestContainerDeleteConfirmationMsg(t *testing.T) {
 
 func TestContainerRestartConfirmationMsg(t *testing.T) {
 	c := client.NewMockClient()
-	section := New(context.Background(), c.Containers(), config.DefaultLogsConfig())
+	section := New(context.Background(), c.Containers(), config.DefaultLogsConfig(), config.DefaultFilesConfig())
 	section.SetSize(120, 40)
 	section.Update(section.RefreshCmd()())
 
@@ -363,7 +438,7 @@ func TestContainerRestartConfirmationMsg(t *testing.T) {
 
 func TestContainerActionMsgError(t *testing.T) {
 	c := client.NewMockClient()
-	section := New(context.Background(), c.Containers(), config.DefaultLogsConfig())
+	section := New(context.Background(), c.Containers(), config.DefaultLogsConfig(), config.DefaultFilesConfig())
 	section.SetSize(120, 40)
 
 	result := section.handleMsg(containerActionMsg{
@@ -390,7 +465,7 @@ func TestContainerActionMsgError(t *testing.T) {
 
 func TestContainersPrunedMsgError(t *testing.T) {
 	c := client.NewMockClient()
-	section := New(context.Background(), c.Containers(), config.DefaultLogsConfig())
+	section := New(context.Background(), c.Containers(), config.DefaultLogsConfig(), config.DefaultFilesConfig())
 	section.SetSize(120, 40)
 
 	result := section.handleMsg(containersPrunedMsg{err: errors.New("prune failed")})
@@ -412,7 +487,7 @@ func TestContainersPrunedMsgError(t *testing.T) {
 
 func TestContainersLoadedMsgError(t *testing.T) {
 	c := client.NewMockClient()
-	section := New(context.Background(), c.Containers(), config.DefaultLogsConfig())
+	section := New(context.Background(), c.Containers(), config.DefaultLogsConfig(), config.DefaultFilesConfig())
 	section.SetSize(120, 40)
 
 	result := section.handleMsg(containersLoadedMsg{error: errors.New("connection refused")})
