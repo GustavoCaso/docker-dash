@@ -12,6 +12,8 @@ import (
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
 
+	zone "github.com/lrstanley/bubblezone/v2"
+
 	"github.com/GustavoCaso/docker-dash/internal/client"
 	"github.com/GustavoCaso/docker-dash/internal/config"
 	"github.com/GustavoCaso/docker-dash/internal/ui/components/confirmation"
@@ -80,6 +82,7 @@ type model struct {
 	cfg              *config.Config
 	client           client.Client
 	header           *header.Header
+	zoneManager      *zone.Manager
 	containerSection sections.Section
 	imageSection     sections.Section
 	volumeSection    sections.Section
@@ -95,6 +98,7 @@ type model struct {
 	activeKeys       *keys.ViewKeyMap
 	width            int
 	height           int
+	headerHeight     int
 	bannerMsg        string
 	bannerKind       bannerType
 	spinner          spinner.Model
@@ -119,7 +123,13 @@ type spinnerRequest struct {
 	Seq   uint64
 }
 
-func New(ctx context.Context, version string, cfg *config.Config, client client.Client) tea.Model {
+func New(
+	ctx context.Context,
+	version string,
+	cfg *config.Config,
+	client client.Client,
+	zoneManager *zone.Manager,
+) tea.Model {
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
 	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
@@ -133,7 +143,8 @@ func New(ctx context.Context, version string, cfg *config.Config, client client.
 		volumeKeys:       keys.Keys.VolumeKeyMap(),
 		networkKeys:      keys.Keys.NetworkKeyMap(),
 		composeKeys:      keys.Keys.ComposeKeyMap(),
-		header:           header.New(version),
+		header:           header.New(version, zoneManager),
+		zoneManager:      zoneManager,
 		statusBar:        statusbar.New(),
 		spinner:          sp,
 		spinnerRequests:  make(map[string]spinnerRequest),
@@ -257,6 +268,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 	}
 
+	if _, isMouse := msg.(tea.MouseMsg); isMouse && m.showConfirmation {
+		return m, tea.Batch(cmds...)
+	}
+
 	if m.showConfirmation {
 		model, cmd, handled := m.handleConfirmationUpdate(msg)
 		if handled {
@@ -284,6 +299,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg := msg.(type) {
+	case tea.MouseMsg:
+		// Clicks on a header tab switch sections. Every other mouse event only
+		// concerns the visible section, with coordinates translated so the
+		// section sees them relative to its own origin.
+		if click, isClick := msg.(tea.MouseClickMsg); isClick && m.handleHeaderClick(click) {
+			return m, tea.Batch(cmds...)
+		}
+		model, cmd := m.forwardMouseToActive(msg)
+		cmds = append(cmds, cmd)
+		return model, tea.Batch(cmds...)
+
 	case tea.WindowSizeMsg:
 		log.Printf("[app] WindowSizeMsg: width=%d height=%d", msg.Width, msg.Height)
 		m.width = msg.Width
@@ -297,9 +323,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// Reserve space for header
 		m.header.SetWidth(msg.Width)
-		headerHeight := lipgloss.Height(m.header.View())
+		m.headerHeight = lipgloss.Height(m.header.View())
 
-		contentHeight := msg.Height - statusBarHeight - headerHeight
+		contentHeight := msg.Height - statusBarHeight - m.headerHeight
 
 		m.containerSection.SetSize(msg.Width, contentHeight)
 		m.imageSection.SetSize(msg.Width, contentHeight)
@@ -560,7 +586,7 @@ func (m *model) View() tea.View {
 		content = helper.OverlayBottomRight(offset, content, m.spinner.View()+" "+spinnerText, m.width)
 	}
 
-	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, content, m.statusBar.View()))
+	v := tea.NewView(m.zoneManager.Scan(lipgloss.JoinVertical(lipgloss.Left, content, m.statusBar.View())))
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	return v
@@ -690,6 +716,29 @@ func (m *model) forwardMessageToActive(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd := section.Update(msg)
 
 	return m, cmd
+}
+
+// handleHeaderClick switches to the section whose header tab is under the
+// click. It reports whether the click landed on a tab.
+func (m *model) handleHeaderClick(msg tea.MouseClickMsg) bool {
+	for _, tab := range header.Tabs {
+		if m.zoneManager.Get(tab.ID).InBounds(msg) {
+			m.header.MoveMouse(tab.Idx)
+			return true
+		}
+	}
+	return false
+}
+
+// forwardMouseToActive forwards a mouse event to the active section with its
+// Y coordinate shifted past the header. Events on the header itself are
+// dropped.
+func (m *model) forwardMouseToActive(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	translated, ok := helper.OffsetMouseMsg(msg, 0, m.headerHeight)
+	if !ok {
+		return m, nil
+	}
+	return m.forwardMessageToActive(translated)
 }
 
 func (m *model) forwardMessageToAll(msg tea.Msg) (tea.Model, tea.Cmd) {

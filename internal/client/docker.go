@@ -2,13 +2,12 @@ package client
 
 import (
 	"context"
-	"errors"
 	"log"
-	"net/http"
+	"os"
 	"strings"
 	"time"
 
-	"github.com/docker/cli/cli/connhelper"
+	"github.com/docker/cli/cli/context/docker"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/client"
 
@@ -32,39 +31,13 @@ type dockerClient struct {
 // NewDockerClientFromConfig creates a dockerClient using settings from cfg.
 //
 // Connection logic:
-//   - cfg.Host empty → client.FromEnv (reads DOCKER_HOST, etc. from environment or uses the default host)
-//   - cfg.Host is ssh:// using docker GetConnectionHelper
-//   - cfg.Host is anything else (tcp://, unix://) → client.WithHost directly
+//   - cfg.Host set → connect to it (ssh:// goes through the docker CLI connection helper)
+//   - cfg.Host empty and DOCKER_HOST unset → the active Docker CLI context, if not the default one
+//   - otherwise → client.FromEnv (reads DOCKER_HOST, etc. from environment or uses the default host)
 func NewDockerClientFromConfig(cfg config.DockerConfig) (Client, error) {
-	opts := []client.Opt{
-		client.WithAPIVersionNegotiation(),
-	}
-
-	switch {
-	case cfg.Host == "":
-		opts = append(opts, client.FromEnv)
-	case isSSHHost(cfg.Host):
-		helper, err := connhelper.GetConnectionHelper(cfg.Host)
-		if err != nil {
-			return nil, err
-		}
-
-		httpClient := &http.Client{
-			Transport: &http.Transport{
-				DialContext: helper.Dialer,
-			},
-		}
-
-		opts = append(opts,
-			client.WithHTTPClient(httpClient),
-			client.WithHost(helper.Host),
-			client.WithDialContext(helper.Dialer),
-		)
-
-	default:
-		opts = append(opts,
-			client.WithHost(cfg.Host),
-		)
+	opts, composeHost, err := connectionOpts(cfg, os.Getenv)
+	if err != nil {
+		return nil, err
 	}
 
 	cli, err := client.NewClientWithOpts(opts...)
@@ -72,17 +45,49 @@ func NewDockerClientFromConfig(cfg config.DockerConfig) (Client, error) {
 		return nil, err
 	}
 
+	composeCfg := cfg
+	composeCfg.Host = composeHost
+
 	c := &dockerClient{cli: cli}
 	c.containers = &containerService{cli: cli}
 	c.images = &imageService{cli: cli}
 	c.volumes = &volumeService{cli: cli}
 	c.networks = &networkService{cli: cli}
-	c.compose, err = newComposeProjectService(cfg, cli)
-	if err != nil {
-		_ = cli.Close()
-		return nil, err
-	}
+	c.compose = newComposeProjectService(composeCfg, cli)
 	return c, nil
+}
+
+// connectionOpts returns the engine client options for cfg, and the host that
+// compose actions should target ("" lets the docker CLI resolve it itself).
+func connectionOpts(cfg config.DockerConfig, getenv func(string) string) ([]client.Opt, string, error) {
+	if cfg.Host != "" {
+		endpoint := docker.Endpoint{EndpointMeta: docker.EndpointMeta{Host: cfg.Host}}
+		opts, err := endpoint.ClientOpts()
+		return opts, cfg.Host, err
+	}
+
+	endpoint, ok, err := activeContextEndpoint(getenv)
+	if err != nil {
+		log.Printf("[docker] resolving docker context: %v; using default host", err)
+	}
+	if !ok {
+		return []client.Opt{client.FromEnv, client.WithAPIVersionNegotiation()}, "", nil
+	}
+
+	log.Printf("[docker] using docker context host %s", endpoint.Host)
+	opts, err := endpoint.ClientOpts()
+	if err != nil {
+		return nil, "", err
+	}
+
+	// The docker CLI resolves the same context on its own, TLS material
+	// included. Only ssh:// hosts need compose to run on the remote host.
+	composeHost := ""
+	if isSSHHost(endpoint.Host) {
+		composeHost = endpoint.Host
+	}
+
+	return opts, composeHost, nil
 }
 
 // isSSHHost reports whether host is an ssh:// URL.
@@ -167,7 +172,7 @@ func (c *dockerClient) Ping(ctx context.Context) error {
 
 func (c *dockerClient) Close() error {
 	log.Printf("[docker] Close")
-	return errors.Join(c.cli.Close(), c.compose.Close())
+	return c.cli.Close()
 }
 
 func (c *dockerClient) Kill(ctx context.Context, id string, signal string) error {

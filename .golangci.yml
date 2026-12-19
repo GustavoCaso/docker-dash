@@ -216,7 +216,7 @@ linters:
       # Default: [ switch ]
       check:
         - switch
-        - map
+        - mapliteral
 
     exhaustruct:
       # List of regular expressions to exclude struct packages and their names from checks.
@@ -270,6 +270,11 @@ linters:
           # Whether to skip (*x).method() calls where x is a pointer receiver.
           # Default: true
           skipRecvDeref: false
+
+    gomoddirectives:
+      # Allow the fork that adds mouse support until it lands upstream.
+      replace-allow-list:
+        - github.com/taigrr/bubbleterm
 
     govet:
       # Enable all analyzers.
