@@ -4,9 +4,7 @@ import (
 	"context"
 	"log"
 
-	dockertypes "github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 )
 
 // Local Volume Service.
@@ -16,15 +14,18 @@ type volumeService struct {
 
 func (s *volumeService) List(ctx context.Context) ([]Volume, error) {
 	log.Printf("[docker] VolumeList")
-	du, err := s.cli.DiskUsage(ctx, dockertypes.DiskUsageOptions{
-		Types: []dockertypes.DiskUsageObject{dockertypes.VolumeObject},
+	du, err := s.cli.DiskUsage(ctx, client.DiskUsageOptions{
+		Volumes: true,
+		// Without Verbose, API 1.52+ omits the individual items.
+		Verbose: true,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	result := make([]Volume, len(du.Volumes))
-	for i, v := range du.Volumes {
+	volumes := du.Volumes.Items
+	result := make([]Volume, len(volumes))
+	for i, v := range volumes {
 		size := int64(0)
 		usedCount := 0
 
@@ -48,21 +49,18 @@ func (s *volumeService) List(ctx context.Context) ([]Volume, error) {
 
 func (s *volumeService) Remove(ctx context.Context, name string, force bool) error {
 	log.Printf("[docker] VolumeRemove: name=%q force=%v", name, force)
-	err := s.cli.VolumeRemove(ctx, name, force)
+	_, err := s.cli.VolumeRemove(ctx, name, client.VolumeRemoveOptions{Force: force})
 	log.Printf("[docker] VolumeRemove: done err=%v", err)
 	return err
 }
 
 func (s *volumeService) Prune(ctx context.Context, opts PruneOptions) (PruneReport, error) {
 	log.Printf("[docker] VolumesPrune: all=%v", opts.All)
-	f := filters.Args{}
-	if opts.All {
-		f = filters.NewArgs(filters.Arg("all", "true"))
-	}
-	r, err := s.cli.VolumesPrune(ctx, f)
+	result, err := s.cli.VolumePrune(ctx, client.VolumePruneOptions{All: opts.All})
 	if err != nil {
 		return PruneReport{}, err
 	}
+	r := result.Report
 	log.Printf("[docker] VolumesPrune: deleted=%d spaceReclaimed=%d", len(r.VolumesDeleted), r.SpaceReclaimed)
 	return PruneReport{ItemsDeleted: len(r.VolumesDeleted), SpaceReclaimed: r.SpaceReclaimed}, nil
 }

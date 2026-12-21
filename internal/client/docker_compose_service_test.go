@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	containerapi "github.com/docker/docker/api/types/container"
-	dockerclient "github.com/docker/docker/client"
+	containerapi "github.com/moby/moby/api/types/container"
+	dockerclient "github.com/moby/moby/client"
 
 	"github.com/GustavoCaso/docker-dash/internal/config"
 )
@@ -44,17 +44,22 @@ func (r *recordingRunner) lastArgs(t *testing.T) []string {
 
 func newTestEngineClient(t *testing.T, handler http.HandlerFunc) *dockerclient.Client {
 	t.Helper()
+	return newTestEngineClientWithVersion(t, legacyDiskUsageVersion, handler)
+}
+
+func newTestEngineClientWithVersion(t *testing.T, version string, handler http.HandlerFunc) *dockerclient.Client {
+	t.Helper()
 
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 
-	cli, err := dockerclient.NewClientWithOpts(
+	cli, err := dockerclient.New(
 		dockerclient.WithHost(server.URL),
 		dockerclient.WithHTTPClient(server.Client()),
-		dockerclient.WithVersion("1.48"),
+		dockerclient.WithAPIVersion(version),
 	)
 	if err != nil {
-		t.Fatalf("NewClientWithOpts() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
 
 	t.Cleanup(func() {

@@ -5,17 +5,16 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	dockertypes "github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/stdcopy"
-	"github.com/docker/go-connections/nat"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -26,14 +25,16 @@ type containerService struct {
 
 func (s *containerService) List(ctx context.Context) ([]Container, error) {
 	log.Printf("[docker] ContainerList")
-	du, err := s.cli.DiskUsage(ctx, dockertypes.DiskUsageOptions{
-		Types: []dockertypes.DiskUsageObject{dockertypes.ContainerObject},
+	du, err := s.cli.DiskUsage(ctx, client.DiskUsageOptions{
+		Containers: true,
+		// Without Verbose, API 1.52+ omits the individual items.
+		Verbose: true,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	containers := du.Containers
+	containers := du.Containers.Items
 
 	result := make([]Container, len(containers))
 	resultMap := sync.Map{}
@@ -75,32 +76,32 @@ func (s *containerService) List(ctx context.Context) ([]Container, error) {
 func (s *containerService) Run(ctx context.Context, img Image, opts RunOptions) (string, error) {
 	log.Printf("[docker] ContainerCreate+Start: image=%q name=%q", img.Name(), opts.Name)
 
-	ports := nat.PortSet{}
+	ports := network.PortSet{}
 
 	if img.Config != nil {
 		for port := range img.Config.ExposedPorts {
-			natPort, err := nat.NewPort(nat.SplitProtoPort(port))
+			exposedPort, err := network.ParsePort(port)
 			if err != nil {
 				return "", err
 			}
-			ports[natPort] = struct{}{}
+			ports[exposedPort] = struct{}{}
 		}
 	}
 
 	// Parse port bindings from opts.Ports (format: "hostPort:containerPort").
-	portBindings := nat.PortMap{}
+	portBindings := network.PortMap{}
 	for _, p := range opts.Ports {
 		parts := strings.SplitN(p, ":", 2) //nolint:mnd // splitting "hostPort:containerPort"
 		if len(parts) != 2 {               //nolint:mnd // need exactly host:container
 			continue
 		}
-		natPort, err := nat.NewPort("tcp", parts[1])
+		containerPort, err := network.ParsePort(parts[1])
 		if err != nil {
 			return "", fmt.Errorf("invalid port mapping %q: %w", p, err)
 		}
-		ports[natPort] = struct{}{}
-		portBindings[natPort] = append(portBindings[natPort], nat.PortBinding{
-			HostIP:   "0.0.0.0",
+		ports[containerPort] = struct{}{}
+		portBindings[containerPort] = append(portBindings[containerPort], network.PortBinding{
+			HostIP:   netip.IPv4Unspecified(),
 			HostPort: parts[0],
 		})
 	}
@@ -142,7 +143,11 @@ func (s *containerService) Run(ctx context.Context, img Image, opts RunOptions) 
 		PortBindings: portBindings,
 	}
 
-	containerResponse, err := s.cli.ContainerCreate(ctx, config, hostConfig, nil, nil, opts.Name)
+	containerResponse, err := s.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config:     config,
+		HostConfig: hostConfig,
+		Name:       opts.Name,
+	})
 	if err != nil {
 		return "", err
 	}
@@ -156,10 +161,11 @@ func (s *containerService) Run(ctx context.Context, img Image, opts RunOptions) 
 
 func (s *containerService) Get(ctx context.Context, id string) (Container, error) {
 	log.Printf("[docker] ContainerInspect: id=%q", id)
-	c, err := s.cli.ContainerInspect(ctx, id)
+	inspectResult, err := s.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 	if err != nil {
 		return Container{}, err
 	}
+	c := inspectResult.Container
 
 	state := StateStopped
 	switch {
@@ -179,10 +185,6 @@ func (s *containerService) Get(ctx context.Context, id string) (Container, error
 
 	ports := make([]PortMapping, 0)
 	for port, bindings := range c.NetworkSettings.Ports {
-		containerPort, containerPortErr := strconv.ParseUint(port.Port(), 10, 16)
-		if containerPortErr != nil {
-			continue
-		}
 		for _, b := range bindings {
 			hostPort, hostPortErr := strconv.ParseUint(b.HostPort, 10, 16)
 			if hostPortErr != nil {
@@ -190,8 +192,8 @@ func (s *containerService) Get(ctx context.Context, id string) (Container, error
 			}
 			ports = append(ports, PortMapping{
 				HostPort:      uint16(hostPort),
-				ContainerPort: uint16(containerPort),
-				Protocol:      port.Proto(),
+				ContainerPort: port.Num(),
+				Protocol:      string(port.Proto()),
 			})
 		}
 	}
@@ -209,8 +211,8 @@ func (s *containerService) Get(ctx context.Context, id string) (Container, error
 	for name, n := range c.NetworkSettings.Networks {
 		networks = append(networks, NetworkInfo{
 			Name:      name,
-			IPAddress: n.IPAddress,
-			Gateway:   n.Gateway,
+			IPAddress: addrString(n.IPAddress),
+			Gateway:   addrString(n.Gateway),
 			Aliases:   n.Aliases,
 		})
 	}
@@ -227,7 +229,7 @@ func (s *containerService) Get(ctx context.Context, id string) (Container, error
 		ID:      c.ID,
 		Name:    strings.TrimPrefix(c.Name, "/"),
 		Image:   c.Config.Image,
-		Status:  c.State.Status,
+		Status:  string(c.State.Status),
 		State:   state,
 		Created: created,
 		Ports:   ports,
@@ -253,58 +255,58 @@ func (s *containerService) Get(ctx context.Context, id string) (Container, error
 
 func (s *containerService) Start(ctx context.Context, id string) error {
 	log.Printf("[docker] ContainerStart: id=%q", id)
-	err := s.cli.ContainerStart(ctx, id, container.StartOptions{})
+	_, err := s.cli.ContainerStart(ctx, id, client.ContainerStartOptions{})
 	log.Printf("[docker] ContainerStart: done err=%v", err)
 	return err
 }
 
 func (s *containerService) Stop(ctx context.Context, id string) error {
 	log.Printf("[docker] ContainerStop: id=%q", id)
-	err := s.cli.ContainerStop(ctx, id, container.StopOptions{})
+	_, err := s.cli.ContainerStop(ctx, id, client.ContainerStopOptions{})
 	log.Printf("[docker] ContainerStop: done err=%v", err)
 	return err
 }
 
 func (s *containerService) Restart(ctx context.Context, id string) error {
 	log.Printf("[docker] ContainerRestart: id=%q", id)
-	err := s.cli.ContainerRestart(ctx, id, container.StopOptions{})
+	_, err := s.cli.ContainerRestart(ctx, id, client.ContainerRestartOptions{})
 	log.Printf("[docker] ContainerRestart: done err=%v", err)
 	return err
 }
 
 func (s *containerService) Remove(ctx context.Context, id string, force bool) error {
 	log.Printf("[docker] ContainerRemove: id=%q force=%v", id, force)
-	err := s.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: force})
+	_, err := s.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: force})
 	log.Printf("[docker] ContainerRemove: done err=%v", err)
 	return err
 }
 
 func (s *containerService) Kill(ctx context.Context, id string, signal string) error {
 	log.Printf("[docker] ContainerKill: id=%q", id)
-	err := s.cli.ContainerKill(ctx, id, signal)
+	_, err := s.cli.ContainerKill(ctx, id, client.ContainerKillOptions{Signal: signal})
 	log.Printf("[docker] ContainerKill: done err=%v", id)
 	return err
 }
 
 func (s *containerService) Pause(ctx context.Context, id string) error {
 	log.Printf("[docker] ContainerPause: id=%q", id)
-	err := s.cli.ContainerPause(ctx, id)
+	_, err := s.cli.ContainerPause(ctx, id, client.ContainerPauseOptions{})
 	log.Printf("[docker] ContainerPause: done err=%v", err)
 	return err
 }
 
 func (s *containerService) Unpause(ctx context.Context, id string) error {
 	log.Printf("[docker] ContainerUnpause: id=%q", id)
-	err := s.cli.ContainerUnpause(ctx, id)
+	_, err := s.cli.ContainerUnpause(ctx, id, client.ContainerUnpauseOptions{})
 	log.Printf("[docker] ContainerUnpause: done err=%v", err)
 	return err
 }
 
 func (s *containerService) CopyFromContainer(ctx context.Context, containerID, srcPath string) (io.ReadCloser, error) {
 	log.Printf("[docker] CopyFromContainer: id=%q", containerID)
-	rc, _, err := s.cli.CopyFromContainer(ctx, containerID, srcPath)
+	result, err := s.cli.CopyFromContainer(ctx, containerID, client.CopyFromContainerOptions{SourcePath: srcPath})
 	log.Printf("[docker]  CopyFromContainer: done err=%v", containerID)
-	return rc, err
+	return result.Content, err
 }
 
 // sinceUnix converts a duration string (e.g. "2h", "10m") to a Unix timestamp
@@ -322,7 +324,7 @@ func sinceUnix(since string) string {
 
 func (s *containerService) Logs(ctx context.Context, id string, opts LogOptions) (*LogsSession, error) {
 	log.Printf("[docker] ContainerLogs: id=%q follow=%v tail=%q since=%q", id, opts.Follow, opts.Tail, opts.Since)
-	reader, err := s.cli.ContainerLogs(ctx, id, container.LogsOptions{
+	reader, err := s.cli.ContainerLogs(ctx, id, client.ContainerLogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
 		Follow:     opts.Follow,
@@ -374,23 +376,23 @@ func copyStream(w io.Writer, r io.Reader) error {
 
 func (s *containerService) Exec(ctx context.Context, id string, width, height uint) (*ExecSession, error) {
 	log.Printf("[docker] ContainerExecCreate+Attach: id=%q", id)
-	execConfig := container.ExecOptions{
+	execConfig := client.ExecCreateOptions{
 		AttachStdin:  true,
 		AttachStdout: true,
 		AttachStderr: true,
-		Tty:          true,
-		ConsoleSize:  &[2]uint{width, height},
+		TTY:          true,
+		ConsoleSize:  client.ConsoleSize{Height: height, Width: width},
 		Cmd:          []string{"/bin/sh"},
 	}
 
-	execResp, err := s.cli.ContainerExecCreate(ctx, id, execConfig)
+	execResp, err := s.cli.ExecCreate(ctx, id, execConfig)
 	if err != nil {
 		return nil, err
 	}
 
-	attachResp, err := s.cli.ContainerExecAttach(ctx, execResp.ID, container.ExecStartOptions{
-		Tty:         true,
-		ConsoleSize: &[2]uint{width, height},
+	attachResp, err := s.cli.ExecAttach(ctx, execResp.ID, client.ExecAttachOptions{
+		TTY:         true,
+		ConsoleSize: client.ConsoleSize{Height: height, Width: width},
 	})
 	if err != nil {
 		return nil, err
@@ -413,7 +415,7 @@ func (s *containerService) Exec(ctx context.Context, id string, width, height ui
 
 func (s *containerService) ExecResize(ctx context.Context, execID string, width, height uint) error {
 	log.Printf("[docker] ContainerExecResize: execID=%q, width=%d, height=%d", execID, width, height)
-	err := s.cli.ContainerExecResize(ctx, execID, container.ResizeOptions{
+	_, err := s.cli.ExecResize(ctx, execID, client.ExecResizeOptions{
 		Width:  width,
 		Height: height,
 	})
@@ -426,7 +428,7 @@ func (s *containerService) ExecResize(ctx context.Context, execID string, width,
 
 func (s *containerService) Stats(ctx context.Context, id string) (*StatsSession, error) {
 	log.Printf("[docker] ContainerStats: id=%q stream=true", id)
-	reader, err := s.cli.ContainerStats(ctx, id, true)
+	reader, err := s.cli.ContainerStats(ctx, id, client.ContainerStatsOptions{Stream: true})
 	if err != nil {
 		return nil, err
 	}
@@ -446,10 +448,11 @@ func (s *containerService) Stats(ctx context.Context, id string) (*StatsSession,
 
 func (s *containerService) Prune(ctx context.Context, _ PruneOptions) (PruneReport, error) {
 	log.Printf("[docker] ContainersPrune")
-	r, err := s.cli.ContainersPrune(ctx, filters.Args{})
+	result, err := s.cli.ContainerPrune(ctx, client.ContainerPruneOptions{})
 	if err != nil {
 		return PruneReport{}, err
 	}
+	r := result.Report
 	log.Printf("[docker] ContainersPrune: deleted=%d spaceReclaimed=%d", len(r.ContainersDeleted), r.SpaceReclaimed)
 	return PruneReport{ItemsDeleted: len(r.ContainersDeleted), SpaceReclaimed: r.SpaceReclaimed}, nil
 }
@@ -471,7 +474,7 @@ func (s *containerService) FileTree(ctx context.Context, id string, emit func([]
 
 func (s *containerService) fileTreeViaExec(ctx context.Context, id string, emit func([]FileEntry)) (int, error) {
 	log.Printf("[docker] ContainerExecCreate (file tree): id=%q", id)
-	execResp, err := s.cli.ContainerExecCreate(ctx, id, container.ExecOptions{
+	execResp, err := s.cli.ExecCreate(ctx, id, client.ExecCreateOptions{
 		// Run as root so the listing matches an export, which sees every file.
 		User:         "0",
 		AttachStdout: true,
@@ -482,7 +485,7 @@ func (s *containerService) fileTreeViaExec(ctx context.Context, id string, emit 
 		return 0, err
 	}
 
-	attachResp, err := s.cli.ContainerExecAttach(ctx, execResp.ID, container.ExecStartOptions{})
+	attachResp, err := s.cli.ExecAttach(ctx, execResp.ID, client.ExecAttachOptions{})
 	if err != nil {
 		return 0, err
 	}
@@ -505,7 +508,7 @@ func (s *containerService) fileTreeViaExec(ctx context.Context, id string, emit 
 
 func (s *containerService) fileTreeViaExport(ctx context.Context, id string, emit func([]FileEntry)) error {
 	log.Printf("[docker] ContainerExport (file tree): id=%q", id)
-	reader, err := s.cli.ContainerExport(ctx, id)
+	reader, err := s.cli.ContainerExport(ctx, id, client.ContainerExportOptions{})
 	if err != nil {
 		return err
 	}
@@ -514,6 +517,14 @@ func (s *containerService) fileTreeViaExport(ctx context.Context, id string, emi
 	n, err := readTarEntries(reader, emit)
 	log.Printf("[docker] ContainerExport: done entries=%d err=%v", n, err)
 	return err
+}
+
+// addrString formats addr, returning "" instead of "invalid IP" when it is unset.
+func addrString(addr netip.Addr) string {
+	if !addr.IsValid() {
+		return ""
+	}
+	return addr.String()
 }
 
 func buildContainerHealth(h *container.Health) *HealthInfo {
@@ -531,6 +542,8 @@ func buildContainerHealth(h *container.Health) *HealthInfo {
 		healthStatus = HealthUnhealthy
 	case container.Starting:
 		healthStatus = HealthStarting
+	case container.NoHealthcheck:
+		healthStatus = HealthNone
 	}
 
 	var (
