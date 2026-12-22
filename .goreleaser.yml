@@ -41,6 +41,34 @@ archives:
       - binary
     name_template: "docker-dash_{{ .Tag }}_{{ .Os }}-{{ .Arch }}{{if .Arm}}_{{.Arm}}{{end}}"
 
+nfpms:
+  - id: docker-dash-packages
+    ids:
+      - docker-dash
+    package_name: docker-dash
+    vendor: Gustavo Caso
+    homepage: "https://github.com/GustavoCaso/docker-dash"
+    maintainer: "Gustavo Caso <4672858+GustavoCaso@users.noreply.github.com>"
+    description: "Terminal UI dashboard for managing Docker containers, images, volumes, and networks"
+    license: MIT
+    section: utils
+    priority: optional
+    formats:
+      - deb
+      - rpm
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/docker-dash/copyright
+        packager: deb
+        file_info:
+          mode: 0644
+      - src: LICENSE
+        dst: /usr/share/licenses/docker-dash/LICENSE
+        type: license
+        packager: rpm
+        file_info:
+          mode: 0644
+
 snapshot:
   version_template: "{{ incpatch .Version }}-devel"
 
@@ -74,8 +102,7 @@ homebrew_casks:
     description: "Terminal UI dashboard for managing Docker containers, images, volumes, and networks"
     hooks:
       post:
-        install: |
-          if OS.mac?
-            binary_name = Hardware::CPU.arm? ? "docker-dash_v#{version}_darwin-arm64" : "docker-dash_v#{version}_darwin-amd64"
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/#{binary_name}"]
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}"]
           end
