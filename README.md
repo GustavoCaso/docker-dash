@@ -1,6 +1,6 @@
 # docker-dash
 
-[![Go version](https://img.shields.io/badge/go-1.26+-00ADD8?logo=go)](https://go.dev/)
+[![Go version](https://img.shields.io/badge/go-1.27+-00ADD8?logo=go)](https://go.dev/)
 [![Tests](https://github.com/GustavoCaso/docker-dash/actions/workflows/go-tests.yml/badge.svg)](https://github.com/GustavoCaso/docker-dash/actions/workflows/go-tests.yml)
 [![Lint](https://github.com/GustavoCaso/docker-dash/actions/workflows/go-lint.yml/badge.svg)](https://github.com/GustavoCaso/docker-dash/actions/workflows/go-lint.yml)
 [![License](https://img.shields.io/github/license/GustavoCaso/docker-dash)](./LICENSE)
@@ -39,8 +39,7 @@ Switching between Docker commands and a GUI breaks focus. `docker-dash` keeps th
 Homebrew (macOS and Linux):
 
 ```bash
-brew tap GustavoCaso/tap
-brew install docker-dash
+brew install GustavoCaso/tap/docker-dash
 ```
 
 Go:
@@ -49,20 +48,27 @@ Go:
 go install github.com/GustavoCaso/docker-dash/cmd/docker-dash@latest
 ```
 
-Linux (prebuilt binary, amd64 or arm64):
+Linux (prebuilt binary, amd64 or arm64; on ARM, set `ARCH=arm64`):
 
 ```bash
 VERSION=$(basename "$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/GustavoCaso/docker-dash/releases/latest)")
-ARCH=amd64 # or arm64
+ARCH=amd64
 curl -fL -o docker-dash "https://github.com/GustavoCaso/docker-dash/releases/download/${VERSION}/docker-dash_${VERSION}_linux-${ARCH}"
 sudo install -m 755 docker-dash /usr/local/bin/docker-dash
 ```
 
-Debian, Ubuntu, Fedora and other deb/rpm distributions (packages available from v0.1.6 onwards): download the package for your architecture from the [releases page](https://github.com/GustavoCaso/docker-dash/releases), then install it:
+Debian, Ubuntu, Fedora and RHEL packages are available from v0.1.6 onwards. Download the `.deb` or `.rpm` for your architecture from the [releases page](https://github.com/GustavoCaso/docker-dash/releases), then run the matching command from the download folder. On ARM, replace `amd64` with `arm64`.
+
+Debian and Ubuntu:
 
 ```bash
-sudo apt install ./docker-dash_*_linux_amd64.deb # Debian, Ubuntu
-sudo dnf install ./docker-dash_*_linux_amd64.rpm # Fedora, RHEL
+sudo apt install ./docker-dash_*_linux_amd64.deb
+```
+
+Fedora and RHEL (the package is unsigned, so `dnf` may show a warning):
+
+```bash
+sudo dnf install ./docker-dash_*_linux_amd64.rpm
 ```
 
 Windows (prebuilt binary, amd64, PowerShell):
@@ -280,6 +286,6 @@ Tests use a mock Docker client, so no Docker daemon is required.
 
 ## Requirements
 
-- Go 1.26+
+- Go 1.27+ (only for `go install` or building from source)
 - Docker (optional — falls back to mock data without it)
 - The `docker compose` CLI plugin for compose project actions (up, down, start, stop, restart). For `ssh://` hosts it must be installed on the remote host, where the actions run.
