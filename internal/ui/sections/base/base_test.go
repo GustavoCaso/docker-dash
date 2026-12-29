@@ -1002,3 +1002,24 @@ func TestClickListItemWithoutPanels(t *testing.T) {
 		t.Errorf("clicking the second item should select index 1, got %d", section.List.Index())
 	}
 }
+
+func TestSetSizeWithPanelsHeightFillsAvailableSpace(t *testing.T) {
+	fp := &fakePanel{name: "Details", view: "content"}
+	section := newSectionWithItems([]list.Item{fakeItem{name: "item1"}}, []sections.Panel{fp})
+
+	const totalWidth, totalHeight = 120, 30
+	section.SetSize(totalWidth, totalHeight)
+
+	menuHeight := lipgloss.Height(section.detailsMenu())
+	wantPanelHeight := totalHeight - menuHeight
+	if section.panelHeight != wantPanelHeight {
+		t.Fatalf("panelHeight = %d, want %d (totalHeight=%d, menuHeight=%d)",
+			section.panelHeight, wantPanelHeight, totalHeight, menuHeight)
+	}
+	if fp.height != wantPanelHeight {
+		t.Fatalf("active panel height = %d, want %d", fp.height, wantPanelHeight)
+	}
+	if got := lipgloss.Height(section.View()); got != totalHeight {
+		t.Fatalf("rendered section height = %d, want %d", got, totalHeight)
+	}
+}

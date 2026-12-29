@@ -767,9 +767,10 @@ func (b *Section) setSizeWithPanels(width, height int) {
 	b.width = width
 	b.height = height
 
-	// Account for details menu height
+	// lipgloss.Height already includes HeaderBarStyle's vertical frame size,
+	// so only horizontal frame size (menuX) is needed from GetFrameSize.
 	menuHeight := lipgloss.Height(b.detailsMenu())
-	menuX, menuY := theme.HeaderBarStyle.GetFrameSize()
+	menuX, _ := theme.HeaderBarStyle.GetFrameSize()
 
 	// Account for padding and borders
 	listX, listY := theme.ListStyle.GetFrameSize()
@@ -783,8 +784,7 @@ func (b *Section) setSizeWithPanels(width, height int) {
 	b.listOuterWidth = listWidth
 	b.List.SetSize(listWidth-listX, height-listY)
 	b.panelWidth = detailWidth - panelX - menuX
-	// TODO: Figure out the + 1
-	b.panelHeight = height - menuHeight - menuY - panelY + 1
+	b.panelHeight = height - menuHeight - panelY
 	b.ActivePanel().SetSize(b.panelWidth, b.panelHeight)
 }
 
