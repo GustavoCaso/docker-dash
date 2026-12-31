@@ -618,3 +618,74 @@ func TestPanelClosedOnUpNavigation(t *testing.T) {
 		t.Error("Panel should be able to reinitialize after navigation")
 	}
 }
+
+func TestDanglingImageItemRendering(t *testing.T) {
+	t.Parallel()
+
+	tagged := imageItem{
+		image: client.Image{
+			ID:       "sha256:tagged",
+			Repo:     "nginx",
+			Tag:      "latest",
+			Size:     1024,
+			Dangling: false,
+		},
+	}
+	if got := tagged.Title(); got != "nginx:latest" {
+		t.Errorf("tagged Title() = %q, want %q", got, "nginx:latest")
+	}
+	if strings.Contains(tagged.Description(), "Dangling") {
+		t.Errorf("tagged Description() should not contain Dangling, got %q", tagged.Description())
+	}
+
+	dangling := imageItem{
+		image: client.Image{
+			ID:       "sha256:dangling",
+			Repo:     "<none>",
+			Tag:      "<none>",
+			Size:     2048,
+			Dangling: true,
+		},
+	}
+	if got := dangling.Title(); got == "<none>:<none>" || !strings.Contains(got, "<none>:<none>") {
+		t.Errorf("dangling Title() should style and include <none>:<none>, got %q", got)
+	}
+	if !strings.Contains(dangling.Description(), "Dangling — not referenced by any tag") {
+		t.Errorf("dangling Description() should explain dangling status, got %q", dangling.Description())
+	}
+}
+
+func TestDanglingCountBadgeInTitle(t *testing.T) {
+	t.Parallel()
+
+	c := client.NewMockClient()
+	section := New(context.Background(), c, config.UpdateCheckConfig{})
+	section.SetSize(120, 40)
+
+	// Two dangling images and one tagged image should show the badge.
+	section.Update(imagesLoadedMsg{
+		images: []client.Image{
+			{ID: "sha256:1", Repo: "nginx", Tag: "latest", Dangling: false},
+			{ID: "sha256:2", Repo: "<none>", Tag: "<none>", Dangling: true},
+			{ID: "sha256:3", Repo: "<none>", Tag: "<none>", Dangling: true},
+		},
+	})
+	if !section.List.ShowTitle() {
+		t.Fatal("expected list title to be shown when dangling images exist")
+	}
+	if got, want := section.List.Title, "Images (2 dangling)"; got != want {
+		t.Fatalf("list title = %q, want %q", got, want)
+	}
+
+	// Removing one dangling image should decrement the badge.
+	section.Update(imageRemovedMsg{ID: "sha256:2", Idx: 1})
+	if got, want := section.List.Title, "Images (1 dangling)"; got != want {
+		t.Fatalf("list title after removing one dangling image = %q, want %q", got, want)
+	}
+
+	// Removing the last dangling image should hide the badge.
+	section.Update(imageRemovedMsg{ID: "sha256:3", Idx: 1})
+	if section.List.ShowTitle() {
+		t.Fatalf("expected list title to be hidden when no dangling images remain, got %q", section.List.Title)
+	}
+}

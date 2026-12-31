@@ -64,12 +64,21 @@ type imageItem struct {
 
 func (i imageItem) ID() string     { return i.image.ID }
 func (i imageItem) InnerItem() any { return i.image }
-func (i imageItem) Title() string  { return fmt.Sprintf("%s:%s", i.image.Repo, i.image.Tag) }
+func (i imageItem) Title() string {
+	title := fmt.Sprintf("%s:%s", i.image.Repo, i.image.Tag)
+	if i.image.Dangling {
+		return theme.StatusPausedStyle.Render(theme.IconWarning) + " " + theme.StatusStoppedStyle.Render(title)
+	}
+	return title
+}
 func (i imageItem) Description() string {
 	stateIcon := theme.GetImageStatusIcon(i.image.Containers)
 	stateStyle := theme.GetImageStatusStyle(i.image.Containers)
 	state := stateStyle.Render(stateIcon)
 	desc := state + " " + helper.FormatSize(i.image.Size)
+	if i.image.Dangling {
+		desc += " " + theme.StatusStoppedStyle.Render("Dangling — not referenced by any tag")
+	}
 	if i.hasUpdate {
 		desc += " " + theme.UpdateAvailableStyle.Render(theme.UpdateAvailableIcon)
 	}
@@ -199,8 +208,10 @@ func (s *Section) handleMsg(msg tea.Msg) base.UpdateResult {
 
 			items[idx] = imageItem{image: img, hasUpdate: update}
 		}
+		cmds := s.UpdateItems(items)
+		s.updateTitle()
 		return base.UpdateResult{
-			Cmd:         tea.Batch(s.UpdateItems(items)...),
+			Cmd:         tea.Batch(cmds...),
 			Handled:     true,
 			StopSpinner: true,
 		}
@@ -247,8 +258,10 @@ func (s *Section) handleMsg(msg tea.Msg) base.UpdateResult {
 				StopSpinner: true,
 			}
 		}
+		removeCmd := s.RemoveItemAndUpdatePanel(msg.Idx)
+		s.updateTitle()
 		return base.UpdateResult{
-			Cmd: tea.Batch(s.RemoveItemAndUpdatePanel(msg.Idx), func() tea.Msg {
+			Cmd: tea.Batch(removeCmd, func() tea.Msg {
 				return message.ShowBannerMsg{
 					Message: fmt.Sprintf("Image %s deleted", helper.ShortID(msg.ID)),
 					IsError: false,
@@ -352,6 +365,22 @@ func (s *Section) deleteImageCmd() tea.Cmd {
 
 		return imageRemovedMsg{ID: dockerImage.ID(), Idx: idx, Error: err}
 	}
+}
+
+func (s *Section) updateTitle() {
+	var dangling int
+	for _, item := range s.List.Items() {
+		if ii, ok := item.(imageItem); ok && ii.image.Dangling {
+			dangling++
+		}
+	}
+	if dangling > 0 {
+		s.List.SetShowTitle(true)
+		s.List.Title = fmt.Sprintf("Images (%d dangling)", dangling)
+		return
+	}
+	s.List.SetShowTitle(false)
+	s.List.Title = ""
 }
 
 func (s *Section) updateImagesCmd() tea.Cmd {
